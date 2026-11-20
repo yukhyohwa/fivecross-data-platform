@@ -8,10 +8,11 @@ _engine = None
 
 
 def get_engine():
-    """返回复用的 SQLAlchemy engine（懒加载单例，避免每次请求重建连接池）。"""
+    """Return the built-in project router; never initialize legacy MySQL."""
     global _engine
     if _engine is None:
-        _engine = config.build_engine()
+        from analysis.db import FiveCrossEngine
+        _engine = FiveCrossEngine()
     return _engine
 
 

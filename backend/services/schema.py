@@ -6,7 +6,8 @@
 """
 import threading
 
-from analysis.db import run_raw_sql
+from analysis.db import FiveCrossEngine, run_raw_sql
+from . import games
 
 from .. import config
 
@@ -21,6 +22,8 @@ def _q(s: str) -> str:
 
 
 def list_databases(engine) -> list[str]:
+    if isinstance(engine, FiveCrossEngine) or engine is None:
+        return [g["db"] for g in games.get_games()]
     try:
         df = run_raw_sql(
             engine, "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name"
@@ -33,6 +36,10 @@ def list_databases(engine) -> list[str]:
 
 
 def list_tables(engine, db: str) -> list[str]:
+    if isinstance(engine, FiveCrossEngine) or engine is None:
+        key = games.project_key_for_db(db)
+        project = games.resolve(key)
+        return [project["event_table"]] if project.get("event_table") else []
     try:
         df = run_raw_sql(
             engine,
@@ -45,6 +52,21 @@ def list_tables(engine, db: str) -> list[str]:
 
 
 def list_columns(engine, db: str, table: str) -> list[dict]:
+    if isinstance(engine, FiveCrossEngine) or engine is None:
+        key = games.project_key_for_db(db)
+        project = games.resolve(key)
+        if project.get("source_type") == "local_backup":
+            return []
+        registered = project.get("event_table")
+        if not registered or table not in {registered, registered.split(".")[-1]}:
+            raise ValueError("表未登记在当前项目；拒绝跨源 schema 探查")
+        physical_schema, physical_table = registered.split(".", 1)
+        df = run_raw_sql(engine,
+            "SELECT column_name, data_type FROM information_schema.columns "
+            f"WHERE table_schema = {_q(physical_schema)} AND table_name = {_q(physical_table)} "
+            "ORDER BY ordinal_position", project_key=key)
+        return [{"name": r["column_name"], "type": r["data_type"], "comment": ""}
+                for _, r in df.iterrows()]
     try:
         df = run_raw_sql(
             engine,
@@ -70,6 +92,11 @@ def search_columns(engine, db: str, term: str, limit: int = 50) -> list[dict]:
     term = (term or "").strip()
     if not term:
         return []
+    if isinstance(engine, FiveCrossEngine) or engine is None:
+        return [{"table": table, "column": col["name"], "type": col["type"], "comment": col["comment"]}
+                for table in list_tables(engine, db)
+                for col in list_columns(engine, db, table)
+                if term.lower() in col["name"].lower()][:int(limit)]
     like = "%" + term.replace("'", "''") + "%"
     df = run_raw_sql(
         engine,
@@ -111,17 +138,17 @@ def schema_summary(schema: dict[str, list[dict]], db: str, total_tables: int | N
 
     表名写成 `库.表` 全限定名，提示 LLM 引用时也带库名前缀，避免落到错误默认库。
     """
-    lines = [f"数据库 `{db}` 的表结构（已按核心业务表过滤；引用时请写全限定名 `{db}.表名`）：", ""]
+    lines = [f"项目 `{db}` 的已确认表结构（使用下列物理全限定表名；项目标识不是物理库名）：", ""]
     for table, cols in schema.items():
         col_str = ", ".join(
             f"{c['name']}:{c['type']}" + (f"({c['comment']})" if c["comment"] else "")
             for c in cols
         )
-        lines.append(f"- {db}.{table} ({col_str})")
+        qualified = table if "." in table else f"{db}.{table}"
+        lines.append(f"- {qualified} ({col_str})")
     if total_tables is not None and total_tables > len(schema):
         lines.append("")
         lines.append(
-            f"（另有 {total_tables - len(schema)} 张表未列出；若问题涉及其它表，请基于上述字段风格谨慎推断，"
-            f"或在需求中明确指定表名。）"
+            f"（另有 {total_tables - len(schema)} 张表未列出；不得推断字段，请先确认目标表 schema。）"
         )
     return "\n".join(lines)

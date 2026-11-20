@@ -111,7 +111,7 @@ def run_report_pipeline(params: dict):
         for sql_name, item in rewritten.items():
             try:
                 validate_sql(item["sql"])  # 只读校验（含 mode="original" 的既有 SQL）
-                df = run_raw_sql(engine, games.apply_sql(item["sql"], game_db))
+                df = run_raw_sql(engine, games.apply_sql(item["sql"], game_db), project_key=games.project_key_for_db(game_db))
             except Exception as e:
                 yield {"type": "stage", "stage": "query",
                        "message": f"❌ {sql_name} 执行失败：{e}"}

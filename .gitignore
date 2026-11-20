@@ -18,6 +18,8 @@ NUL
 
 # ── 运行时数据 / 外部查询临时产物 ─────────────────────────
 data/output/
+vendor/fivecross_data_client/data/output/
+vendor/fivecross_data_client/ta_session*/
 data/live_*
 data/query_payload.json
 

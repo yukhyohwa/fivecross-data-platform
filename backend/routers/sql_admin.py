@@ -89,7 +89,7 @@ def run_sql(body: SqlRun, user: dict = Depends(get_current_user), game=Depends(g
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     try:
-        df = run_raw_sql(get_engine(), games.apply_sql(sql, game["db"]), max_rows=50000)
+        df = run_raw_sql(get_engine(), games.apply_sql(sql, game["db"]), max_rows=50000, project_key=game["key"])
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     try:

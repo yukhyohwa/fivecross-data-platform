@@ -28,12 +28,13 @@ Web search uses configured Tavily, Serper, or Bing providers and retains its res
 
 ## Installation
 
-Use Python 3.11 for compatibility with the existing `fivecross-data-client` environment.
+Use Python 3.11 and install all dependencies in this project's `.venv`; no external client checkout or client virtualenv is used at runtime.
 
 ```bash
 cd C:/Users/5xgames/Desktop/github/fivecross-data-platform
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
+.venv/Scripts/python -m playwright install chromium
 copy .env.example .env
 ```
 
@@ -44,7 +45,7 @@ The platform uses the vendored client in `vendor/fivecross_data_client/` for Ali
 `.env` contains runtime-only values. Important settings:
 
 - `OPENAI_API_KEY`: internal OpenAI-compatible/LiteLLM gateway key.
-- `FIVECROSS_DATA_CLIENT_ROOT`: canonical `fivecross-data-client` path.
+- Client code is fixed to `vendor/fivecross_data_client/`; `FIVECROSS_DATA_CLIENT_ROOT` is ignored. The subprocess uses the platform interpreter (`sys.executable`).
 - `FIVECROSS_CLIENT_TIMEOUT`: external query timeout in seconds.
 - `AUTH_ENABLED`, `AUTH_TOKEN`: optional platform access control.
 - `LITELLM_BASE_URL` / `OPENAI_BASE_URL`: OpenAI-compatible AI endpoint.
@@ -65,7 +66,7 @@ The command reports the number of mirrored SQL and Markdown files. It skips `.gi
 ## Run
 
 ```bash
-python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+.venv/Scripts/python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 Open `http://127.0.0.1:8000`. The root UI is the SQL/analysis workspace; the legacy chat UI is available at `/app`.

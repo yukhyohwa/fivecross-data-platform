@@ -10,20 +10,12 @@ from pathlib import Path
 import pandas as pd
 
 PLATFORM_ROOT = Path(__file__).resolve().parents[1]
-CLIENT_ROOT = Path(os.environ.get("FIVECROSS_DATA_CLIENT_ROOT", PLATFORM_ROOT / "vendor" / "fivecross_data_client"))
+CLIENT_ROOT = PLATFORM_ROOT / "vendor" / "fivecross_data_client"
 BRIDGE = PLATFORM_ROOT / "integrations" / "fivecross_client_bridge.py"
 
 
 def _python() -> str:
-    candidates = [
-        CLIENT_ROOT / "venv" / "Scripts" / "python.exe",
-        CLIENT_ROOT / ".venv" / "Scripts" / "python.exe",
-        CLIENT_ROOT / "venv" / "bin" / "python",
-        CLIENT_ROOT / ".venv" / "bin" / "python",
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return str(candidate)
+    # Use the platform process interpreter and its installed dependencies.
     return sys.executable
 
 
@@ -35,10 +27,14 @@ def fetch(sql: str, engine: str = "odps", region: str = "china") -> pd.DataFrame
         [_python(), str(BRIDGE), engine, region],
         input=sql,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         cwd=str(CLIENT_ROOT),
         env={
-            **os.environ,
+            # Do not inherit a host agent's private Playwright installation.
+            **{k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_BROWSERS_PATH"},
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
             "PYTHONPATH": str(CLIENT_ROOT),
             "FIVECROSS_DATA_CLIENT_ROOT": str(CLIENT_ROOT),
             "FIVECROSS_PLATFORM_ROOT": str(PLATFORM_ROOT),

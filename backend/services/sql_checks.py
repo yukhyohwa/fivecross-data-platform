@@ -33,7 +33,7 @@ def precheck_sql(sql: str, engine, db: str) -> list[str]:
         return [str(exc)]
     try:
         probe = games.apply_sql(fill_default_placeholders(validated), db)
-        run_raw_sql(engine, f"EXPLAIN {probe}")
+        run_raw_sql(engine, f"EXPLAIN {probe}", project_key=games.project_key_for_db(db))
     except Exception as exc:
         return [f"SQL 预检未通过：{exc}"]
     return []

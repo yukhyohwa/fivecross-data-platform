@@ -25,15 +25,18 @@ _INT_FIELD_TYPES = frozenset(
 )
 
 
+class FiveCrossEngine:
+    """Non-null routing handle, intentionally not a SQLAlchemy connection.
+
+    Queries must supply project_key; registry-only metadata needs no connection.
+    """
+
+    def connect(self):
+        raise ValueError("FiveCross queries require run_raw_sql with explicit project_key")
+
+
 def build_engine():
-    load_dotenv(PROJECT_ROOT / ".env")
-    host = os.environ["DB_HOST"]
-    port = os.environ.get("DB_PORT", "9030")
-    name = os.environ["DB_NAME"]
-    user = os.environ["DB_USER"]
-    password = os.environ["DB_PASSWORD"]
-    url = f"mysql+pymysql://{quote_plus(user)}:{quote_plus(password)}@{host}:{port}/{name}"
-    return create_engine(url, pool_pre_ping=True)
+    return FiveCrossEngine()
 
 
 def _load_projects() -> list[dict]:
@@ -58,8 +61,8 @@ def _external_route(sql_text: str, project_key: str | None = None) -> tuple[str,
     invoking the cloud client.
     """
     low = sql_text.lower()
-    if "information_schema" in low:
-        raise ValueError("外部项目不支持 information_schema；请使用项目权威 schema")
+    if "information_schema" in low and project_key is None:
+        raise ValueError("schema 查询必须显式传入 project_key")
     projects = _load_projects()
     by_key = {str(item.get("key", "")).lower(): item for item in projects}
 
@@ -91,6 +94,12 @@ def _external_route(sql_text: str, project_key: str | None = None) -> tuple[str,
     source_type = str(project.get("source_type") or "").lower()
     if source_type == "local_backup":
         return "local_backup", str(project.get("region") or "unknown")
+    # A selected project cannot silently execute another region's event table.
+    event_tables = set(re.findall(r"\bta\.v_event_\d+\b", low))
+    if event_tables and event_tables != {str(project.get("event_table", "")).lower()}:
+        raise ValueError("SQL 事件表与所选 project_key 不一致；拒绝跨项目查询")
+    if re.search(r"\b(?:from|join)\s+pf_\w+\.", low):
+        raise ValueError("pf_* 是逻辑项目标识，不是 FiveCross 物理数据源")
     engine = project.get("client_engine")
     region = project.get("client_region")
     if not engine or not region:
@@ -108,18 +117,17 @@ def run_raw_sql(
 ) -> pd.DataFrame:
     """Execute read-only SQL through the selected engine.
 
-    ``project_key`` is required whenever SQL cannot identify exactly one
-    registered project (notably shared event19). Unknown SQL never falls back
-    to ODPS/China. Callers that currently omit it are reported by the routing
-    regression tests for explicit follow-up; this patch does not edit them.
+    Application routing handles require an explicit registered project_key.
+    None is supported only for older direct integration calls; unknown SQL
+    never falls back to ODPS/China. Local backups never enter the cloud client.
     """
     sql_text = guard_readonly_sql(sql_text)
-    if engine is None:
+    if isinstance(engine, FiveCrossEngine) and not project_key:
+        raise ValueError("FiveCross 查询必须显式传入 project_key")
+    if project_key is not None or engine is None or isinstance(engine, FiveCrossEngine):
         route = _external_route(sql_text, project_key=project_key)
         if route[0] == "local_backup":
             raise RuntimeError("本地备份是文件源，不可通过云端 SQL 执行")
-        if sql_text.lstrip().upper().startswith("EXPLAIN "):
-            return pd.DataFrame()
         from integrations.fivecross_client import fetch
         if max_rows is not None and int(max_rows) <= 0:
             raise ValueError(f"max_rows 必须为正整数，收到 {max_rows}；已拦截")

@@ -1880,7 +1880,7 @@ def _handle(req: ChatRequest, game: dict, user: dict = None):
     model = resolve_model_for_task("chat", user, req.model)
     # FiveCross chat routes data through the vendored client bridge; avoid
     # initializing the disabled reference-company SQLAlchemy engine.
-    engine = None
+    engine = get_engine()
     # 聊天解读/复核模型：主对话槽位（2026-10-26 解耦：原读「报告验证轮」配置 model_ver——
     # 验证轮任务默认改 deepseek-v4-flash 后，SQL 检索/复核/结果解读会静默从 pro 降档。
     # 解读/复核是聊天质量环节，跟随主对话槽位，模型管理页可统一调整）

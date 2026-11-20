@@ -142,6 +142,7 @@ def _normalize_entry(e: dict) -> dict | None:
         "source_type": e.get("source_type") or "",
         "event_table": e.get("event_table") or "",
         "game_id": e.get("game_id") or "",
+        "server_timezone": e.get("server_timezone") or "",
     }
 
 
@@ -286,40 +287,8 @@ def tz_offset(label: str) -> str:
 
 
 def _load_server_tz_map() -> dict[str, str]:
-    """从 public_analyst.dim_gameperiod_info 读取各游戏服务器时区（obt 节点优先，其次最新 start_date）。
-
-    进程级缓存，一次性查询；失败回退空表（不阻断）。
-    """
-    global _tz_map_cache
-    if _tz_map_cache is not None:
-        return _tz_map_cache
-    with _tz_map_lock:
-        if _tz_map_cache is not None:  # 双重检查：并发冷启动只查一次库
-            return _tz_map_cache
-        mapping: dict[str, str] = {}
-        try:
-            from ..deps import get_engine  # 懒加载，避免与 deps 的循环导入
-            from analysis.db import run_raw_sql
-            df = run_raw_sql(
-                get_engine(),
-                "SELECT game_code, svr_timezone FROM ("
-                "  SELECT game_code, svr_timezone,"
-                "    ROW_NUMBER() OVER (PARTITION BY game_code"
-                "      ORDER BY CASE WHEN node = 'obt' THEN 0 ELSE 1 END, start_date DESC) AS rn"
-                "  FROM public_analyst.dim_gameperiod_info"
-                "  WHERE svr_timezone IS NOT NULL AND svr_timezone <> ''"
-                ") t WHERE rn = 1",
-            )
-            for _, r in df.iterrows():
-                v = str(r["svr_timezone"]).strip()
-                if v:
-                    mapping[str(r["game_code"]).strip()] = v
-        except Exception as e:
-            logging.getLogger(__name__).warning(
-                "加载服务器时区表 dim_gameperiod_info 失败，active 视图 tz 过滤将失效：%s", e
-            )
-        _tz_map_cache = mapping
-        return mapping
+    """Timezone metadata is registry-owned, never a foreign company's table."""
+    return {g["key"]: g["server_timezone"] for g in ensure() if g.get("server_timezone")}
 
 
 def server_tz(db: str) -> str | None:
@@ -361,7 +330,10 @@ def active_view_tz_hint(db: str) -> str:
                 "【数据源口径】当前项目为本地备份文件。禁止生成或改写为未登记的云端视图；"
                 "只能依据该备份项目已登记的文件和字段口径回答。"
             )
-        break
+        return (
+            f"【数据源口径】当前项目为 {game.get('client_engine')} / {game.get('client_region')}。"
+            "物理表、时区、金额字段和币种仅以本项目权威文档/schema为准；pf_* 仅为逻辑项目标识。"
+        )
     tz = active_view_tz(db)
     offset = tz_offset(tz) if tz else ""
     lines: list[str] = []
@@ -437,8 +409,19 @@ def fill_active_tz(sql: str, db: str) -> str:
     return _inject_active_tz(sql, tz)
 
 
+def project_key_for_db(db: str) -> str:
+    matches = [g["key"] for g in ensure() if g["db"] == db]
+    if len(matches) != 1:
+        raise ValueError(f"数据库未对应唯一注册项目: {db!r}")
+    return matches[0]
+
+
 def apply_sql(sql: str, db: str) -> str:
     """apply_db + 注入 active 视图 tz 过滤。所有「按游戏库执行 SQL」的地方统一走这里。"""
+    if any(g["db"] == db for g in ensure()):
+        # Registry db values are logical identities, not physical schemas.
+        # Never rewrite native TA/ODPS SQL into a reference-company database.
+        return sql
     return fill_active_tz(apply_db(sql, db), db)
 
 
@@ -494,6 +477,18 @@ def match_game_in_text(text: str) -> dict | None:
     text_low = (text or "").lower()
     best: dict | None = None
     best_len = 0
+    region_words = {
+        "TW": ("台湾", "台灣", "繁体", "繁體", "tw", "tc"),
+        "CN": ("中国", "大陆", "简体", "cn"),
+        "KR": ("韩国", "韓國", "kr"),
+        "JP": ("日本", "jp"),
+        "SEA": ("东南亚", "東南亞", "sea"),
+        "GLOBAL": ("全球", "global", "gl"),
+        "GL": ("全球", "global", "gl"),
+    }
+    requested_regions = {region for region, words in region_words.items()
+                         if any(_ascii_keyword_hits(text_low, w) if w.isascii() else w in text_low
+                                for w in words)}
     for g in ensure():
         for kw in _game_keywords(g):
             kw_low = kw.lower()
@@ -501,9 +496,11 @@ def match_game_in_text(text: str) -> dict | None:
                 continue
             hit = (_ascii_keyword_hits(text_low, kw_low) if kw_low.isascii()
                    else kw_low in text_low)
-            if hit and len(kw_low) > best_len:
+            # Product match is mandatory; region only disambiguates that product.
+            score = len(kw_low) + (1000 if g.get("region", "").upper() in requested_regions else 0)
+            if hit and score > best_len:
                 best = g
-                best_len = len(kw_low)
+                best_len = score
     return best
 
 

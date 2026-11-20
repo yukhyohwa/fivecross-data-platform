@@ -78,7 +78,7 @@ def run_case(engine, model, case, run_sql: bool) -> dict:
         from analysis.db import run_raw_sql
         from backend.services import games as games_svc
         try:
-            df = run_raw_sql(engine, games_svc.apply_sql(sql, target_db))
+            df = run_raw_sql(engine, games_svc.apply_sql(sql, target_db), project_key=game_key)
             executed = {"ok": True, "rows": int(len(df))}
         except Exception as e:  # noqa: BLE001
             executed = {"ok": False, "detail": str(e)}
@@ -116,7 +116,8 @@ def main() -> None:
         sys.exit(0)
 
     model = args.model or config.default_model()
-    engine = config.build_engine()
+    from backend.deps import get_engine
+    engine = get_engine()
 
     results = [run_case(engine, model, c, args.run_sql) for c in cases]
     passed = sum(1 for r in results if r["status"] == "pass")
