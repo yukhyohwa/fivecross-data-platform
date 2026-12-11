@@ -1,0 +1,134 @@
+"""Loopback-only HTTP API. No arbitrary file serving or execution."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit, parse_qs
+from .core import Store, Error
+from .query import Queries
+
+MAX_BODY=128*1024
+
+class Handler(BaseHTTPRequestHandler):
+    server_version='DataHarness/0.1'
+    def log_message(self,fmt,*args):
+        pass
+    def send_json(self,obj,status=200):
+        data=json.dumps(obj,ensure_ascii=False).encode('utf-8')
+        try:
+            self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data)
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError,OSError):
+            # A browser may cancel a fetch while a worker is returning an error.
+            # The client disconnect must not terminate the ThreadingHTTPServer.
+            return
+    def host_check(self):
+        port=self.server.server_port
+        allowed={f'localhost:{port}',f'127.0.0.1:{port}'}
+        if self.headers.get('Host','') not in allowed:raise Error('Host rejected',403)
+        origin=self.headers.get('Origin')
+        if origin and origin not in {'http://'+h for h in allowed}:raise Error('Cross-origin request rejected',403)
+        if self.headers.get('Sec-Fetch-Site','')=='cross-site':raise Error('Cross-site request rejected',403)
+    def do_GET(self):
+        try:
+            self.host_check();url=urlsplit(self.path);path=url.path;s=self.server.store
+            if path=='/api/ai/retrieval':out=self.server.ai.retrieval.status()
+            elif path=='/api/knowledge':
+                from .knowledge import browse
+                params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','layer','game','limit','offset'}};out=browse(s,**params)
+            elif path.startswith('/api/knowledge/') and len(path.split('/'))==4:
+                from .knowledge import detail
+                out=detail(s,path.split('/')[-1])
+            elif path=='/api/health/thinkingdata-cli':
+                from .connectors import cli_status
+                out=cli_status(s.root)
+            elif path=='/api/ai/settings':out=self.server.ai.public()
+            elif path=='/api/query-sources':out=dict(items=self.server.queries.sources())
+            elif path=='/api/runs':out=dict(items=s.records('run'))
+            elif path=='/api/method-cases':out=dict(items=s.records('method_case'))
+            elif path.startswith('/api/runs/'):
+                parts=path.strip('/').split('/');q=self.server.queries
+                if len(parts)==3:out=q.get(parts[2])
+                elif len(parts)==4 and parts[3]=='result':out=q.preview(parts[2])
+                elif len(parts)==4 and parts[3]=='download':
+                    r,p=q.result(parts[2]);data=p.read_bytes()
+                    self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition','attachment; filename="'+r['id']+'.csv"');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
+                else:raise Error('Route not found',404)
+            elif path=='/api/stats':out=s.stats()
+            elif path=='/api/sources':out=dict(items=s.health(),total=len(s.sources))
+            elif path=='/api/assets':
+                params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','source','kind','limit','offset'}};out=s.assets(**params)
+            elif path.startswith('/api/assets/') and len(path.split('/'))==4:out=s.detail(path.split('/')[-1])
+            elif path in ['/api/promotions','/api/tasks']:
+                items=s.records('promotion' if path.endswith('promotions') else 'task');out=dict(items=items,total=len(items))
+            elif not path.startswith('/api/'):
+                # Prefer the Harness-local Vite build. Never serve arbitrary paths.
+                rel=path.lstrip('/')
+                dist=s.local('frontend/dist')
+                p=(dist/rel) if rel and '..' not in rel.split('/') else dist/'index.html'
+                if not p.is_file():
+                    p=dist/'index.html'
+                if not p.is_file():raise Error('React frontend is not built; run `cd frontend && npm run build`',404)
+                data=p.read_bytes();ext=p.suffix.lower();ctype={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml'}.get(ext,'application/octet-stream');self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(data);return
+            else:raise Error('Route not found',404)
+            self.send_json(out)
+        except Error as e:self.send_json(dict(error=str(e)),e.status)
+        except Exception:self.send_json(dict(error='Internal error'),500)
+    def do_POST(self):
+        body_consumed=False
+        try:
+            self.host_check()
+            if self.headers.get('Transfer-Encoding'):raise Error('Transfer-Encoding unsupported',400)
+            if self.headers.get('Content-Type','').split(';')[0].strip()!='application/json':raise Error('application/json required',400)
+            try:length=int(self.headers.get('Content-Length','0'))
+            except ValueError:raise Error('Invalid Content-Length')
+            if length<0:raise Error('Invalid Content-Length')
+            if length>MAX_BODY:
+                # Drain only a bounded prefix so Windows does not reset a modest
+                # oversized request before the client can read its 413 response.
+                self.connection.settimeout(1)
+                try:self.rfile.read(min(length,MAX_BODY+1))
+                except (OSError,TimeoutError):pass
+                raise Error('Body exceeds 128 KiB',413)
+            self.connection.settimeout(10)
+            raw=self.rfile.read(length);body_consumed=True
+            try:d=json.loads(raw or b'{}')
+            except (ValueError,UnicodeError):raise Error('Invalid JSON')
+            if not isinstance(d,dict):raise Error('JSON object required')
+            parts=urlsplit(self.path).path.strip('/').split('/');s=self.server.store;status=200
+            if parts==['api','ai','retrieve']:out=self.server.ai.retrieval.search(d)
+            elif parts==['api','ai','settings']:out=self.server.ai.settings(d)
+            elif parts==['api','ai','import-platform']:out=self.server.ai.import_platform()
+            elif parts==['api','ai','test']:out=self.server.ai.test()
+            elif parts==['api','ai','context']:out=self.server.ai.context(d)
+            elif parts==['api','ai','generate']:out=self.server.ai.generate(d)
+            elif parts in (['api','ai','ask'],['api','ai','auto-query']):out=self.server.ai.auto_query(d);status=202
+            elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='validate':out=self.server.queries.validate(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='promote':out=self.server.queries.promote(parts[2],d);status=201
+            elif parts==['api','scan']:out=s.scan()
+            elif parts==['api','knowledge','sync']:
+                from .knowledge import build
+                out=build(s)
+            elif parts==['api','promotions']:out=s.promote(d);status=201
+            elif parts==['api','tasks']:out=s.task(d);status=201
+            elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='review':out=s.review(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='export':out=s.export(parts[2])
+            else:raise Error('Route not found',404)
+            self.send_json(out,status)
+        except Error as e:
+            if not body_consumed and not self.headers.get('Transfer-Encoding'):
+                # Closing with an unread small body can reset Windows sockets,
+                # losing the intended 403/400 response. Drain, never parse, it.
+                try:
+                    remaining=int(self.headers.get('Content-Length','0'))
+                    if 0<remaining<=MAX_BODY:
+                        self.connection.settimeout(.5);self.rfile.read(remaining)
+                except (ValueError,OSError,TimeoutError):pass
+            self.send_json(dict(error=str(e)),e.status)
+        except (OSError,ValueError,TypeError):self.send_json(dict(error='Invalid request or unavailable local file'),400)
+        except Exception:self.send_json(dict(error='Internal error'),500)
+    def do_OPTIONS(self):self.send_json(dict(error='CORS is not enabled'),403)
+
+def make_server(store=None,port=8770):
+    server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True;server.store=store or Store();server.queries=Queries(server.store)
+    from .ai import AI
+    server.ai=AI(server.store,server.queries);server.queries.ai=server.ai
+    return server

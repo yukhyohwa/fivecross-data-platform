@@ -1,0 +1,118 @@
+import csv
+import gzip
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+import pyarrow as pa
+import pyarrow.parquet as pq
+from harness.core import Store,Error,safe_path
+from harness.query import Queries,validate_sql,METHOD_FIELDS
+from harness.server import make_server
+ROOT=Path(__file__).resolve().parents[1]
+
+class QueryTests(unittest.TestCase):
+    def setUp(self):
+        base=ROOT/'.harness/test-tmp';base.mkdir(parents=True,exist_ok=True)
+        self.tmp=tempfile.TemporaryDirectory(dir=base);self.root=Path(self.tmp.name)
+        self.backup=self.root/'backup';self.backup.mkdir()
+        self.payload=b'category,amount\na,2\na,3\nb,7\n'
+        (self.backup/'rows.csv').write_bytes(self.payload)
+        with gzip.open(self.backup/'rows.csv.gz','wb') as f:f.write(self.payload)
+        pq.write_table(pa.table({'category':['a','a','b'],'amount':[2,3,7]}),self.backup/'rows.parquet')
+        db=sqlite3.connect(self.backup/'rows.sqlite');db.execute('CREATE TABLE rows(category TEXT,amount INT)');db.executemany('INSERT INTO rows VALUES(?,?)',[('a',2),('a',3),('b',7)]);db.commit();db.close()
+        sources=[dict(id='aliyun-backup',role='backup',root=str(self.backup))]
+        (self.root/'config.json').write_text(json.dumps(dict(sources=sources)),encoding='utf-8')
+        self.s=Store(self.root);self.s.scan();self.q=Queries(self.s)
+        self.assets={a['name']:a['id'] for a in self.s.assets()['items']}
+    def tearDown(self):
+        for _ in range(200):
+            if not self.q.active:break
+            time.sleep(.1)
+        self.tmp.cleanup()
+    def completed(self,filename='rows.csv',sql='SELECT category,SUM(amount) AS total FROM input GROUP BY category ORDER BY category'):
+        r=self.q.submit(dict(source='local',asset_id=self.assets[filename],sql=sql))
+        for _ in range(200):
+            r=self.q.get(r['id'])
+            if r['state'] not in ('queued','running'):break
+            time.sleep(.1)
+        self.assertEqual(r['state'],'completed',r);return r
+    def test_parser_negative_security(self):
+        bad=['DELETE FROM input','SELECT 1; DROP TABLE input','COPY input TO \'x.csv\'','ATTACH \'x.db\'','PRAGMA database_list','SELECT * FROM read_csv(\'https://evil/a.csv\')','SELECT * FROM \'C:/secret.csv\'','SELECT read_blob(\'secret\')','SELECT * FROM sqlite_scan(\'a\',\'b\')','SELECT getenv(\'PATH\')','SELECT * FROM information_schema.tables','SELECT * FROM input INTO OUTFILE \'x\'','WITH x AS (DELETE FROM input RETURNING *) SELECT * FROM x','SELECT pg_sleep(4)','SELECT dblink(\'x\',\'y\')','SELECT * FROM input FOR UPDATE','SELECT * FROM (read_parquet(\'x\'))','SELECT * FROM query(\'SELECT 1\')']
+        for sql in bad:
+            with self.subTest(sql=sql),self.assertRaises(Error):validate_sql(sql,'local')
+        for source in ('thinkingdata','odps','hologres'):
+            for sql in ('SELECT 1; DELETE FROM t','SELECT custom_remote_function(1)','SELECT pg_read_file(\'x\')'):
+                with self.subTest(source=source,sql=sql),self.assertRaises(Error):validate_sql(sql,source)
+        validate_sql('WITH x AS (SELECT COUNT(*) n FROM input) SELECT n FROM x','local')
+    def test_formats_and_fresh_runs(self):
+        ids=[]
+        for name in self.assets:
+            r=self.completed(name);ids.append(r['id']);self.assertEqual(self.q.preview(r['id'])['rows'],[['a','5'],['b','7']])
+            _,p=self.q.result(r['id']);self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),r['sha256'])
+        self.assertEqual(len(ids),len(set(ids)));self.assertEqual((self.backup/'rows.csv').read_bytes(),self.payload)
+    def test_paths_source_mutation_and_route(self):
+        for aid in ('../rows.csv','C:/secret.csv','https://evil/x'):
+            with self.assertRaises(Error):self.q.submit(dict(source='local',asset_id=aid,sql='SELECT 1'))
+        with self.assertRaises(Error):safe_path(self.backup,'../config.json')
+        with self.assertRaises(Error):self.q.submit(dict(source='odps',region='wrong',project='wrong',sql='SELECT 1'))
+        (self.backup/'rows.csv').write_bytes(b'changed')
+        with self.assertRaises(Error):self.q.submit(dict(source='local',asset_id=self.assets['rows.csv'],sql='SELECT 1'))
+    def test_validation_method_gate_and_tamper(self):
+        r=self.completed();rid=r['id'];fields=dict(title='Reusable aggregate method',**{k:'Test methodology, not current report numbers.' for k in METHOD_FIELDS})
+        with self.assertRaises(Error):self.q.promote(rid,fields)
+        with self.assertRaises(Error):self.q.validate(rid,dict(confirmed=False,reviewer='test',note='test'))
+        self.q.validate(rid,dict(confirmed=True,reviewer='Automated fixture only',note='Fixture assertions; not a real user approval'))
+        with self.assertRaises(Error):self.q.promote(rid,dict(title='Missing fields'))
+        case=self.q.promote(rid,fields);dest=self.root/case['path'];self.assertEqual(sorted(x.name for x in dest.iterdir()),['README.md','manifest.json'])
+        self.assertNotIn('result.csv',(dest/'README.md').read_text())
+        self.assertEqual(self.s.record(case['id'],'method_case')['run_id'],rid)
+        with self.assertRaises(Error):self.s.promote(dict(target='cases'))
+        (self.root/r['path']/'result.csv').write_text('tampered')
+        with self.assertRaises(Error):self.q.preview(rid)
+        with self.assertRaises(Error):self.q.promote(rid,fields)
+    def test_empty_and_failed_no_download(self):
+        r=self.completed(sql='SELECT * FROM input WHERE amount<0');self.assertEqual(self.q.preview(r['id'])['total'],0)
+        r=self.q.submit(dict(source='local',asset_id=self.assets['rows.csv'],sql='SELECT missing_column FROM input'))
+        for _ in range(200):
+            r=self.q.get(r['id'])
+            if r['state']=='failed':break
+            time.sleep(.1)
+        self.assertEqual(r['state'],'failed')
+        with self.assertRaises(Error):self.q.result(r['id'])
+    def test_row_cap_fails_closed(self):
+        joins=' CROSS JOIN '.join('input '+chr(97+i) for i in range(11))
+        r=self.q.submit(dict(source='local',asset_id=self.assets['rows.csv'],sql='SELECT a.amount FROM '+joins))
+        for _ in range(200):
+            r=self.q.get(r['id'])
+            if r['state']=='failed':break
+            time.sleep(.1)
+        self.assertEqual(r['state'],'failed',r)
+        self.assertIn('cap',r['error'].lower())
+        with self.assertRaises(Error):self.q.result(r['id'])
+    def test_http_query_contract(self):
+        server=make_server(self.s,0);th=threading.Thread(target=server.serve_forever,daemon=True);th.start()
+        def req(method,path,body=None,headers=None):
+            c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=10)
+            h={'Content-Type':'application/json'};h.update(headers or {})
+            c.request(method,path,body=json.dumps(body) if body is not None else None,headers=h);r=c.getresponse();data=r.read();status=r.status;c.close();return status,data
+        try:
+            status,raw=req('POST','/api/runs',dict(source='local',asset_id=self.assets['rows.csv'],sql='SELECT SUM(amount) total FROM input'));self.assertEqual(status,202);rid=json.loads(raw)['id']
+            for _ in range(200):
+                status,raw=req('GET','/api/runs/'+rid)
+                if json.loads(raw)['state'] in ('completed','failed'):break
+                time.sleep(.1)
+            self.assertEqual(json.loads(raw)['state'],'completed',raw)
+            status,raw=req('GET','/api/runs/'+rid+'/result');self.assertEqual(json.loads(raw)['rows'],[['12']])
+            self.assertEqual(req('GET','/api/runs/'+rid+'/download')[0],200)
+            self.assertEqual(req('POST','/api/runs/'+rid+'/promote',dict(title='x'))[0],409)
+            self.assertEqual(req('POST','/api/runs',dict(source='local',sql='DROP TABLE input'))[0],400)
+            self.assertEqual(req('GET','/api/query-sources',headers={'Origin':'https://evil.test'})[0],403)
+            self.assertNotIn(b'credentials',req('GET','/api/query-sources')[1])
+        finally:server.shutdown();server.server_close();th.join()
+if __name__=='__main__':unittest.main()

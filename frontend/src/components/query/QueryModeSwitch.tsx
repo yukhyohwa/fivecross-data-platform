@@ -1,0 +1,1 @@
+import {useStore} from '../../stores/useStore'; export default function QueryModeSwitch(){const {mode,set}=useStore();return <div className="mode-switch"><span>查询方式</span><button className={mode==='nl'?'selected':''} onClick={()=>set({mode:'nl'})}>自然语言对话</button><button className={mode==='sql'?'selected':''} onClick={()=>set({mode:'sql'})}>SQL 查询</button></div>}

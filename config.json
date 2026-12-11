@@ -1,0 +1,62 @@
+{
+  "query_credentials_readonly": [
+    "C:/Users/5xgames/Desktop/github/fivecross-data-platform/.env"
+  ],
+  "knowledge_scope": {
+    "basis": "User confirmed SQL Library README and game rules on 2026-12-05",
+    "games": [
+      "captain_tsubasa",
+      "crayon_shinchan",
+      "jump_assemble",
+      "kurokos_basketball",
+      "new_three_kingdoms",
+      "saint_seiya2",
+      "saint_seiya3",
+      "slam_dunk",
+      "street_rivals"
+    ]
+  },
+  "provider_routes": [
+    {
+      "game": "crayon_shinchan",
+      "version": "kr",
+      "source": "thinkingdata",
+      "region": "global",
+      "project": "24",
+      "event_project": "24",
+      "zone_offset": 9,
+      "evidence": "Live project.info.get on 2026-12-05: 24 = 小新_KR_CB, available_time_zones=[9]; SQL Library DATA_SOURCES.md"
+    },
+    {
+      "game": "jump_assemble",
+      "version": "cn",
+      "source": "thinkingdata",
+      "region": "china",
+      "project": "4",
+      "event_project": "4",
+      "project_name": "漫画群星大集结",
+      "evidence": "2026-12-05 China TA listProject, selected UI projectconfig projectId=4, sidebar ta.v_event_4; verification/resume-20261205/cn-project-discovery.json"
+    }
+  ],
+  "sources": [
+    {
+      "id": "adhoc",
+      "label": "日常查询",
+      "role": "adhoc",
+      "root": "C:/Users/5xgames/Desktop/github/ai-agent-adhoc"
+    },
+    {
+      "id": "sql-library",
+      "label": "SQL 知识库",
+      "role": "sql-library",
+      "root": "C:/Users/5xgames/Desktop/github/fivecross-sql-lib"
+    },
+    {
+      "id": "cases",
+      "label": "分析案例",
+      "role": "cases",
+      "root": "C:/Users/5xgames/Desktop/github/fivecross-analysis-cases"
+    }
+  ],
+  "methodology_curation": "docs/methodology-curation.json"
+}

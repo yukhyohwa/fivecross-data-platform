@@ -1,32 +1,68 @@
-# Architecture and source boundaries
+# Architecture
 
-## Layers
+## Module responsibility and dependency direction
 
-```text
-backend/                 FastAPI transport, auth, routers, orchestration
-analysis/                Retrieval, SQL safety, prompts, report rules, stores
-integrations/            External data-client bridges only
-config/                  Non-secret source and runtime policy
-knowledge/docs/          Mirrored searchable documents + metadata
-knowledge/skills/        Analysis-specialty bundles
-sql/                     Mirrored and platform-authored read-only SQL
-scripts/                 Repeatable bootstrap, validation and maintenance commands
-frontend/                User chat/report surface
-ide_frontend/            SQL IDE and administration surface
-```
+| Area | Files/folder | Owns | Must not contain |
+|---|---|---|---|
+| Query lifecycle | `harness/query.py`, `harness/worker.py` | validation, Adhoc records, worker handoff, fresh result verification | provider credentials, prompt policy, external repository writes |
+| AI domain | `harness/ai.py`, `frontend/src/components/settings/` | route/context approval, SQL generation/revision, env-backed provider call | API keys in JSON/SQLite/frontend, business execution, whole files |
+| Connectors | `harness/connectors.py`, `harness/connectors/` | local DuckDB, Aliyun, ThinkingData CLI argv execution and bounded artifacts | shell strings, external CLI output dirs, silent fallback |
+| Knowledge | `harness/knowledge.py`, `.harness/knowledge/`, `frontend/src/components/knowledge/` | four-layer sync, sanitization, manifests, provenance, layer filtering | credentials, raw results, case non-README files, SQL in methodology |
+| Storage | `harness/core.py`, `.harness/catalog.sqlite3`, `workspace/` | catalog metadata, managed run/case/promotion artifacts | external source mutation, secrets, provider caches |
+| API | `harness/server.py`, `frontend/src/services/api.ts` | loopback JSON API, typed client boundary and disclosure/citations | direct provider calls from components, hidden routing, secret values |
+| React frontend | `frontend/src/`, `frontend/dist/` | Layout, central UI state, query workspaces, responsive presentation | connector calls, credential storage, business routing |
 
-## Data boundary
+Dependency direction is `frontend/src → API(server) → (AI, Query, Retrieval) → (Knowledge, Connectors) → Core storage`; `Knowledge` and `Connectors` never depend on the UI. `frontend/dist` is the only served frontend; a missing build is an explicit installation error. External repositories are read-only inputs. `thinkingdata-cli` is invoked as an executable boundary; its `.ae-cli`, credentials, output and results never enter Harness.
 
-`fivecross-data-client` is the canonical execution boundary for ThinkingData, AliCloud ODPS and Hologres. The platform's `integrations/fivecross_client.py` invokes its existing Python environment through a small JSON bridge; it does not duplicate credentials or database drivers.
+## Provider routing
 
-`fivecross-aliyun-backup` is an external reference only. It is registered in `config/source_registry.yaml` for future schema/backup inspection but is deliberately excluded from bootstrap copying because it is large and may contain operational snapshots.
+| Route | Adapter | Required reference |
+|---|---|---|
+| ThinkingData overseas | `thinkingdata-cli` | explicit `THINKINGDATA_PROJECT_ID`; async submit/wait/resume artifacts under the Harness run |
+| ThinkingData China | `browser` | `fivecross-data-client` TA browser/session-recovery conventions; Harness-owned session/cache/output only; no CLI fallback |
+| Aliyun China/overseas | `odps` or `hologres` | data-client-compatible env names and read-only connection settings; errors/caps remain fail-closed |
+| local backup | DuckDB/SQLite reader | configured external backup root, read-only and freshness checked |
 
-## Game routing
+The data-client directory is a read-only authority for configuration and recovery behavior, not an import path. Credentials and sessions are never copied.
 
-- `slam_dunk_cn_ali`: `odps / china` through the external client.
-- `slam_dunk_tc`, `slam_dunk_gl`, `slam_dunk_kr`: ThinkingData/Trino project metadata and SQL assets; execution must use the client's TA route when those projects are enabled.
-- Existing non-Slam-Dunk projects retain the native StarRocks-compatible route from the reference platform.
+## Natural-language query chain
 
-## Query contract
+1. NL mode submits only the question and optional overrides to `POST /api/ai/ask` (alias `/api/ai/auto-query`).
+2. The server resolves registry project aliases, exact region/version tokens, metric vocabulary and the configured source; ambiguous fields alone produce clarification.
+3. Retrieval enforces exact project/version isolation and persists bounded evidence.
+4. The configured AI provider receives bounded context, never raw result rows, and returns structured read-only SQL. Provider failure stops at `ai_generation`; no fallback SQL or fabricated result is used.
+5. The server validates SQL, connects through the selected connector, polls the run, reads the fresh checksum-verified result, and runs technical checks (columns, row count, nulls, date/amount columns) with explicit semantic limitations.
+6. Every stage is persisted under `workspace/adhoc/runs/<id>/run.json`; the API returns `run_id` immediately and clients poll it. SQL mode remains the explicit context/edit/execute workflow.
 
-Every analysis result records source, project, engine, exact date window, currency, aggregation grain, numerator and denominator. Rolling “last month” means a 30-calendar-day window only when the user asks for “近一个月”; calendar-month reporting must use explicit month boundaries.
+The canonical route is retained for audit (for example `crayon_shinchan / kr / payment / ThinkingData CLI`); configured provider identity is used only at the connector boundary.
+
+## Four knowledge layers
+
+- `database`: routing rules, data-source rules and GAME_LOGIC_RULES; source/hash metadata retained.
+- `methodology`: generic method reasoning only. SQL blocks and physical table/field identifiers are stripped.
+- `cases`: only `README.md` under `fivecross-analysis-cases`, organized by project/version.
+- `sql`: exact SQL from `fivecross-sql-lib/games/**`, grouped by game/version/dialect and executable only after normal validation.
+
+`project-registry.json` is generated inside the managed knowledge state from registered SQL-library game entities. UI project candidates come only from this registry; README/Markdown/SQL/CSV asset names are never project entities. Versions remain an explicit user/registry choice and are not silently inferred as business truth.
+
+The query view is a message stream: user questions, route/evidence, SQL drafts, connection/execution state, result cards and verification are appended in order. NL mode runs the autonomous pipeline after submission; SQL mode remains the explicit edit/execute workflow.
+
+Run `python -m harness knowledge-sync` (or POST `/api/knowledge/sync`). The sync writes only `.harness/knowledge`; it does not write external trees.
+
+## Configuration boundary
+
+AI reads Harness-root `.env` first for `AI_BASE_URL`, `AI_API_KEY`, and `DEFAULT_MODEL` (process environment may override). ThinkingData CLI uses `THINKINGDATA_PROJECT_ID`, `THINKINGDATA_CLI_COMMAND`, and `THINKINGDATA_CLI_HOST`. `.env` is ignored; use `.env.example`. Values never enter SQLite, frontend responses, ordinary JSON, prompts, or source repositories. Settings API accepts non-secret provider/model metadata; secrets are not returned.
+
+## React/Vite frontend architecture
+
+`frontend/` is the primary served UI after `npm run build`. Its structure follows the reference platform's separation of layout, store, services, and workspaces, without importing platform business, database, or company assets:
+
+- `src/app/App.tsx` bootstraps API hydration; `src/components/layout/Layout.tsx` owns grouped navigation and secondary workspaces.
+- `src/stores/useStore.ts` is the central UI/query state: mode, explicit context, conversation messages, editable SQL, evidence, and run selection.
+- `src/services/api.ts` is the typed-ish boundary to the existing JSON API; components do not call providers directly.
+- `components/chat`, `query`, `knowledge`, `runs`, `settings`, and `catalog` separate interaction/state display concerns.
+- `styles/tokens.css` and `styles/app.css` provide a local design-token layer and responsive shell. The run history remains a right sidebar on desktop and moves below the query at narrow widths.
+
+Flow: `Layout → context/store → ConversationPanel → /api/ai/retrieve → evidence → editable SQL → explicit /api/runs confirmation → polling/result`. Project options come from `/api/ai/retrieval` registry entities only; README, SQL, CSV and arbitrary assets are never promoted to project selectors. The four knowledge layers always display layer and source path.
+
+Commands: `cd frontend && npm install && npm run typecheck && npm run build`. The Python server serves only the built React application from `frontend/dist` for `/` and safe SPA fallback paths. No legacy page, CDN, or external frontend path is used.

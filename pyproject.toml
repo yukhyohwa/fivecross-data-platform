@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fivecross-data-harness"
+version = "0.1.0"
+description = "Local read-only data asset catalogue and review workspace"
+requires-python = ">=3.11"
+dependencies = ["duckdb==2.0.1", "sqlglot==30.35.0", "pyodps==0.13.3", "psycopg2-binary==2.9.13", "python-dotenv==1.2.4", "playwright==1.65.2", "pyarrow==26.0.1"]
+
+[project.scripts]
+data-harness = "harness.__main__:main"
+
+[tool.setuptools]
+packages = ["harness"]
