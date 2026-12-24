@@ -31,7 +31,7 @@ def validate_tables(sql, route, mapping=None):
     from sqlglot import exp
     expected = (mapping or {}).get('event_project')
     if expected is None and route.get('game') == 'jump_assemble' and route.get('version') == 'cn':
-        expected = '4'  # event identity only, never an assumption about the IDE URL
+        expected = '4'  # event identity only, never an assumption about a provider UI route
     if expected is None:
         return
     tree = sqlglot.parse_one(sql, read='trino')

@@ -1,10 +1,73 @@
 import {useEffect,useState} from 'react';
 import {useStore} from '../../stores/useStore';
 import {api} from '../../services/api';
+import Icon from '../layout/Icon';
+const PLATFORMS=[
+ {key:'local',label:'Local-本地备份',source:'local',region:'local'},
+ {key:'td-global',label:'Thinkingdata-Global',source:'thinkingdata',region:'global'},
+ {key:'td-china',label:'Thinkingdata-China',source:'thinkingdata',region:'china'},
+ {key:'mc-global',label:'Maxcomputer-Global',source:'odps',region:'global',disabled:true},
+ {key:'mc-china',label:'Maxcomputer-China',source:'odps',region:'china'},
+ {key:'holo-china',label:'Hologres-China',source:'hologres',region:'china'},
+];
 export default function QueryContextPanel(){
- const s=useStore();const [games,setGames]=useState<string[]>([]);const [connections,setConnections]=useState<any[]>([]);
- useEffect(()=>{api.retrieval().then(d=>setGames(d.projects||[])).catch(e=>s.add({kind:'error',text:e.message}));api.sources().then(d=>setConnections(d.items||[])).catch(e=>s.add({kind:'error',text:e.message}))},[]);
- if(s.mode==='nl')return <div className="panel context"><div className="section-title">查询上下文 <span>从问题自动识别</span></div><div className="inferred-context" aria-label="已从问题识别"><b>已从问题识别</b><span>{s.game||'待识别'} · {s.version||'待识别'} · {s.category||'待识别'} · {s.source||'待识别'}</span><small>项目 {s.project||'待识别'}。修改游戏、版本、日期或口径时，请在问题中说明。</small></div></div>;
- const selected=connections.findIndex(x=>x.source===s.source&&x.region===s.region&&x.project===s.project);
- return <div className="panel context"><div className="section-title">SQL 查询上下文</div><div className="form-grid"><label>数据连接<select aria-label="数据连接" value={selected} onChange={e=>{const c=connections[Number(e.target.value)];if(c)s.set({source:c.source,region:c.region,project:c.project})}}><option value={-1}>请选择明确连接</option>{connections.map((c,i)=><option key={i} value={i}>{c.source} · {c.region} · 项目 {c.project}</option>)}</select></label><label>游戏项目<select id="ai-game" value={s.game} onChange={e=>s.set({game:e.target.value})}><option value="">请选择游戏</option>{games.map(g=><option key={g}>{g}</option>)}</select></label><label>版本<input id="ai-version" value={s.version} onChange={e=>s.set({version:e.target.value})} placeholder="kr / tw / cn"/></label><label>业务分类<select id="ai-category" value={s.category} onChange={e=>s.set({category:e.target.value})}>{['kpi','event','payment','schema','other'].map(c=><option key={c}>{c}</option>)}</select></label></div></div>
+ const s=useStore();const [connections,setConnections]=useState<any[]>([]);
+ const [platform,setPlatform]=useState(()=>PLATFORMS.find(p=>p.source===s.source&&p.region===s.region)?.key||'');const [assets,setAssets]=useState<any[]>([]);const [backupReady,setBackupReady]=useState(false);
+ const [sheets,setSheets]=useState<{id:string;items:string[];error?:string}|null>(null);
+ const selectedAsset=assets.find(a=>a.id===s.asset_id);
+ const workbookId=platform==='local'&&/\.xlsx$/i.test(selectedAsset?.path||'')?s.asset_id:'';
+ const workbook=workbookId&&sheets?.id===workbookId?sheets:null;
+ useEffect(()=>{
+  api.sources().then(d=>setConnections(d.items||[])).catch(e=>s.add({kind:'error',text:e.message}));
+  api.get('sources').then(d=>{const b=(d.items||[]).find((x:any)=>x.role==='backup');if(b){setBackupReady(true);api.assets(`source=${b.id}&kind=data&limit=200`).then(r=>setAssets((r.items||[]).filter((a:any)=>a.size<=128*1024*1024&&/\.(csv(\.gz)?|tsv|parquet|sqlite|sqlite3|db|xlsx)$/i.test(a.path)))).catch(()=>{})}}).catch(()=>{});
+ },[]);
+ useEffect(()=>{
+  if(s.mode!=='sql'||!workbookId)return;
+  let active=true;
+  api.get(`assets/${encodeURIComponent(workbookId)}/worksheets`).then(r=>{
+   if(!active)return;
+   const items:string[]=r.items||[];
+   setSheets({id:workbookId,items});
+   const current=useStore.getState();
+   if(current.asset_id===workbookId&&!items.includes(current.worksheet)){
+    current.set({worksheet:items.length===1?items[0]:''});
+   }
+  }).catch(e=>{if(active)setSheets({id:workbookId,items:[],error:e.message})});
+  return()=>{active=false};
+ },[s.mode,workbookId]);
+ const selectPlatform=(key:string)=>{const p=PLATFORMS.find(x=>x.key===key);if(!p||p.disabled)return;setPlatform(key);
+  let project='';
+  if(p.source==='local')project='backup';
+  else{const c=connections.find(x=>x.source===p.source&&x.region===p.region&&x.configured)||connections.find(x=>x.source===p.source&&x.region===p.region);project=c?.project||'';}
+  s.set({source:p.source,region:p.region,project,asset_id:'',worksheet:''});
+ };
+ // SQL workbench defaults to Thinkingdata-Global until the user picks another platform.
+ useEffect(()=>{if(s.mode==='sql'&&!s.source)selectPlatform('td-global')},[s.mode,connections]);
+ if(s.mode==='nl'&&s.portfolioProjects!==null)return <section className="panel context">
+  <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
+  <div className="inferred-context"><strong>数数海外 · 跨项目月报</strong><small>{s.portfolioProjects} 个数数项目</small></div>
+ </section>;
+ if(s.mode==='nl')return <section className="panel context">
+  <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
+  <div className="inferred-context" aria-label={s.project?'已从问题识别':'待识别'}>
+   <div className="context-state"><span className={`status-dot${s.project?'':' pending'}`}/>{s.project?'已识别':'待识别'}</div>
+   {s.project?<><span>{s.game||'待识别'} · {s.version||'待识别'} · {s.category||'待识别'} · {s.source||'待识别'}</span><small>项目 {s.project}</small></>:
+    <small>从问题识别游戏、版本、业务分类和数据源。</small>}
+  </div>
+ </section>;
+ return <section className="panel context"><div className="section-title"><h2><Icon name="context"/>数据连接</h2><span>平台级连接</span></div>
+  <div className="form-grid">
+   <label>数据连接<select aria-label="数据连接" value={platform} onChange={e=>selectPlatform(e.target.value)}><option value="">请选择数据连接</option>{PLATFORMS.map(p=><option key={p.key} value={p.key} disabled={p.disabled}>{p.label}</option>)}</select></label>
+   {platform==='local'&&<label>备份文件<select aria-label="备份文件" value={s.asset_id||''} onChange={e=>s.set({asset_id:e.target.value,worksheet:''})}><option value="">{assets.length?'请选择备份文件':'无可用备份文件'}</option>{assets.map(a=><option key={a.id} value={a.id}>{a.path}</option>)}</select></label>}
+   {workbookId&&<label>Excel 工作表<select value={s.worksheet} disabled={!workbook?.items.length}
+    onChange={e=>s.set({worksheet:e.target.value})}>
+    <option value="">{workbook?'请选择工作表':'正在读取工作表…'}</option>
+    {workbook?.items.map(name=><option key={name}>{name}</option>)}
+   </select></label>}
+  </div>
+  <p className="muted">{platform==='local'?'所选文件或 Excel 工作表在 SQL 中使用 input。':'连接平台后即可查询该平台所有项目，在 SQL 中用表名指定项目，无需单独填写项目。'}</p>
+  {workbook?.error&&<p role="alert">{workbook.error}</p>}
+  {platform&&platform!=='local'&&!s.project&&<p role="alert">该平台尚未配置可用连接，请先在环境变量或 .env 配置。</p>}
+  {platform==='local'&&!backupReady&&<p className="muted">当前未注册备份来源（role=backup），Local 查询暂不可用。</p>}
+ </section>
 }

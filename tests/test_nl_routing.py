@@ -9,7 +9,10 @@ class NaturalLanguageRoutingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        (root / 'config.json').write_text(json.dumps({'sources': []}), encoding='utf-8')
+        (root / 'config.json').write_text(json.dumps({'sources': [], 'provider_routes': [
+            {'game': 'crayon_shinchan', 'version': 'tw', 'source': 'thinkingdata', 'region': 'global',
+             'project': '18', 'event_project': '18'}
+        ]}), encoding='utf-8')
         (root / '.harness/knowledge').mkdir(parents=True)
         (root / '.harness/knowledge/project-registry.json').write_text(json.dumps({'projects': [
             {'id': 'crayon_shinchan'}, {'id': 'slam_dunk'}
@@ -31,6 +34,14 @@ class NaturalLanguageRoutingTests(unittest.TestCase):
         self.assertFalse(out['inferred'])
         self.assertEqual([x['field'] for x in out['clarification']['fields']], ['game'])
         self.assertNotIn('韩国', self.r.projects())
+
+    def test_shinchan_traditional_and_dau_resolve_in_one_turn(self):
+        for question in ('过去 7 天的每日活跃用户数是多少？繁体小新', '繁體蠟筆小新每日活躍用戶', '臺灣小新 DAU', '小新 TC 日活'):
+            with self.subTest(question=question):
+                result=self.r.infer({'question':question})
+                self.assertTrue(result['inferred'])
+                self.assertEqual((result['game'],result['version'],result['category'],result['project']),
+                                 ('crayon_shinchan','tw','kpi','18'))
 
     def test_metric_mapping(self):
         self.assertEqual(self.r.infer({'question': '韩国 蜡笔小新 DAU 和留存'})['category'], 'kpi')

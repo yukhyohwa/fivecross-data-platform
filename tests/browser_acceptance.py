@@ -14,24 +14,26 @@ with sync_playwright() as pw:
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(URL)
-        expect(page.get_by_role("heading", name="数据综合客户端")).to_be_visible()
-        expect(page.get_by_text("自然语言对话")).to_be_visible()
+        expect(page.get_by_role("heading", name="智能问数")).to_be_visible()
+        expect(page.get_by_role("tab", name="智能问数")).to_be_visible()
         expect(page.locator("#nl-question")).to_be_visible()
         expect(page.locator("#sql-editor")).not_to_be_visible()
         page.locator("#nl-question").fill("韩国 蜡笔小新 12月的收入")
         page.locator("#chat-send").click()
         expect(page.get_by_text("crayon_shinchan · kr · payment · thinkingdata", exact=True)).to_be_visible(timeout=30000)
-        page.get_by_text("SQL 查询", exact=True).click()
+        page.get_by_role("tab", name="SQL 工作台", exact=True).click()
         expect(page.locator("#sql-editor")).to_be_visible()
         expect(page.locator("#nl-question")).not_to_be_visible()
-        page.get_by_text("自然语言对话", exact=True).click()
+        page.get_by_role("tab", name="智能问数", exact=True).click()
         expect(page.locator("#nl-question")).to_be_visible()
         expect(page.locator("#sql-editor")).not_to_be_visible()
         assert not errors, errors
         report = {"ok": True, "react_only": True, "nl_default": True,
                   "nl_route_visible": True, "sql_mode_isolated": True,
                   "javascript_errors": errors}
-        (ROOT / "verification/ui-acceptance.json").write_text(
+        report_path = ROOT / "verification/ui-acceptance.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print(json.dumps(report, ensure_ascii=False))

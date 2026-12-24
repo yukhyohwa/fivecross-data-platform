@@ -1,5 +1,7 @@
 # Query-first acceptance report
 
+Historical acceptance record. The ThinkingData IDE probes below predate the migration to AE CLI. The maintained front-end checks are under `tests/`.
+
 ## Executed checks
 
 - `.venv/Scripts/python.exe -B -m unittest discover -s tests -v`: **16 tests, 15 passed, one Windows symlink-permission skip**. Windows junction rejection passes. Receipt: `verification/query-tests.txt`.

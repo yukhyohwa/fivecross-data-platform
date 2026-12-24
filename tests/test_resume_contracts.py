@@ -13,7 +13,7 @@ from harness.query import Queries
 from harness.ai import AI
 from harness.routing import validate_identity,validate_tables
 from harness.context_pack import assemble
-from harness.connectors import ta_sql_ids,thinkingdata_cli_query,ta_history_records
+from harness.connectors import thinkingdata_cli_query,public_sources,cli_host,cli_status,cloud_query
 import harness.knowledge as knowledge
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -81,15 +81,46 @@ class ResumeContracts(unittest.TestCase):
         cleaned=knowledge.sanitize_method(prose)
         self.assertIn('same cohort from the prior period',cleaned);self.assertIn('external example',cleaned);self.assertNotIn('pay_amount',cleaned)
 
-    def test_new_ta_sql_id_detection(self):
-        old=ta_sql_ids('SQL_ID：20261204_105005_04041_k324b查询时间：old')
-        self.assertEqual(old,{'20261204_105005_04041_k324b'})
-        self.assertFalse(ta_sql_ids('SQL_ID：20261204_105005_04041_k324b')-old)
-        self.assertEqual(ta_sql_ids('SQL_ID: 20261205_000001_1_x')-old,{'20261205_000001_1_x'})
-        history={'data':[{'queryId':'20261205_145706_04297_k324b','projectId':4,'qp':json.dumps({'sql':'SELECT 7 AS probe'})}]}
-        proofs=ta_history_records(history,'SELECT 7 AS probe')
-        self.assertEqual(proofs[0]['sql_id'],'20261205_145706_04297_k324b');self.assertEqual(proofs[0]['project'],'4')
-        self.assertEqual(ta_history_records({'rows':[{'queryId':'20261205_145706_04297_k324b'},{'sql':'SELECT 7 AS probe'}]},'SELECT 7 AS probe'),[])
+    def test_china_route_uses_cli_and_china_host(self):
+        mapping=dict(game='jump_assemble',version='cn',source='thinkingdata',region='china',project='4',event_project='4')
+        (self.root/'config.json').write_text(json.dumps(dict(sources=[],provider_routes=[mapping])),encoding='utf-8')
+        (self.root/'ae.config.json').write_text(json.dumps({'host':'https://overseas.example','chinaHost':'https://china.example'}),encoding='utf-8')
+        (self.root/'.env').write_text('THINKINGDATA_CLI_CONFIG=ae.config.json\n',encoding='utf-8')
+        sources=public_sources(self.root)
+        cn=[s for s in sources if s['source']=='thinkingdata' and s['region']=='china']
+        self.assertTrue(cn);self.assertTrue(all(s['adapter']=='cli' for s in cn))
+        self.assertEqual(cli_status(self.root,'china')['host'],'https://china.example')
+        self.assertTrue(cli_status(self.root,'china')['project_configured'])
+        with self.assertRaisesRegex(Error,'AE CLI'):
+            cloud_query(self.s,dict(mapping,adapter='browser'))
+        run=dict(mapping,path='workspace/adhoc/runs/cn-fixture',sql='SELECT 1 AS probe',adapter='cli',provider_route=mapping)
+        calls=[]
+        def call(args,**kwargs):
+            calls.append(args)
+            if args[1:3]==['auth','status']:data={'authenticated':True}
+            elif args[1:3]==['capability','run']:data={'run_id':'cn-run','artifact_id':'cn-artifact'}
+            else:
+                Path(args[args.index('--output')+1]).write_bytes(b'"probe"\n"1"\n')
+                data={'status':'SUCCEEDED','artifact_status':'COMPLETED'}
+            return SimpleNamespace(returncode=0,stdout=json.dumps({'ok':True,'data':data}).encode(),stderr=b'')
+        with patch('harness.connectors.subprocess.run',side_effect=call):
+            columns,rows,meta=thinkingdata_cli_query(self.s,run,{'THINKINGDATA_CLI_COMMAND':'fixture','THINKINGDATA_CLI_CONFIG':'ae.config.json'})
+        self.assertEqual(columns,['probe']);self.assertEqual(rows,[['1']])
+        self.assertEqual(meta['region'],'china');self.assertEqual(meta['host'],'https://china.example')
+        self.assertTrue(all(c[c.index('--host')+1]=='https://china.example' for c in calls))
+
+    def test_shared_cli_config_does_not_reuse_overseas_for_china(self):
+        shared=self.root/'thinkingdata-cli'
+        shared.mkdir()
+        config=shared/'ae.config.json'
+        config.write_text(json.dumps({'host':'https://overseas.example'}), encoding='utf-8')
+        harness=self.root/'platform'
+        self.assertEqual(cli_host(harness,{},'global'),'https://overseas.example')
+        self.assertIsNone(cli_host(harness,{},'china'))
+        config.write_text(json.dumps({'host':'https://overseas.example','chinaHost':'https://china.example'}), encoding='utf-8')
+        self.assertEqual(cli_host(harness,{},'china'),'https://china.example')
+        self.assertEqual(cli_host(harness,{'THINKINGDATA_CLI_HOST_CN':'https://custom.example'},'china'),'https://custom.example')
+        self.assertEqual(cli_host(harness,{'THINKINGDATA_CLI_HOST_CN':'https://custom.example'},'global'),'https://overseas.example')
 
     def test_cli_double_bom_and_zone_are_preserved(self):
         run=dict(self.mapping,path='workspace/adhoc/runs/fixture',sql='SELECT 1 AS probe',provider_route={'zone_offset':9})

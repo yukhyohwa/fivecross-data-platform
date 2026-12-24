@@ -2,11 +2,10 @@ import {useEffect} from 'react';
 import {useStore} from '../stores/useStore';
 import {api} from '../services/api';
 import Layout from '../components/layout/Layout';
-import {dialogueMessages} from '../services/conversation';
+import {runSelection} from '../services/conversation';
 function restoreRun(run:any,id:string){
  const state=useStore.getState();if(state.currentRunId!==id||state.messages.length>1)return;
- const route=run.route||{};
- state.set({messages:dialogueMessages(run),game:route.game||'',version:route.version||'',category:route.category||'kpi',source:route.source||'',region:route.region||'',project:route.project||'',selectedRun:run.query_run_id||null});
+ state.set(runSelection(run));
 }
 export default function App(){
  const set=useStore(s=>s.set);

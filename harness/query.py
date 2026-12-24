@@ -4,11 +4,13 @@ import csv
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import threading
 import uuid
+from datetime import date
 from .routing import validate_identity, validate_tables
 from .core import Error, now, safe_path, blocked
 
@@ -16,13 +18,48 @@ METHOD_FIELDS = ('objective','approach','grain_identity','source_routing','param
 MAX_ROWS = 100000
 MAX_BYTES = 32 * 1024 * 1024
 TIMEOUT = 180
+BACKUP_SUFFIXES=('.csv','.csv.gz','.tsv','.parquet','.sqlite','.sqlite3','.db','.xlsx')
 FUNCTIONS = set('COUNT SUM AVG MIN MAX COUNT_IF EXISTS COALESCE NULLIF CAST TRY_CAST ROUND ABS FLOOR CEIL CEILING LOWER UPPER LENGTH CHAR_LENGTH TRIM LTRIM RTRIM SUBSTRING CONCAT CONCAT_WS REPLACE SPLIT_PART DATE DATE_TRUNC DATE_ADD DATE_SUB DATEDIFF DATE_DIFF EXTRACT STRFTIME STRPTIME TRY_STRPTIME ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE IF CASE IFNULL ISNULL ARRAY_AGG ARRAY_LENGTH CARDINALITY APPROX_DISTINCT STDDEV STDDEV_SAMP VARIANCE POWER SQRT MOD GREATEST LEAST CURRENT_DATE CURRENT_TIMESTAMP CURRENT_TIMEZONE TIMESTAMP_TO_STR TIME_TO_STR'.split())
 
-def validate_sql(sql, source):
+def _calendar_date(node):
+    from sqlglot import exp
+
+    if isinstance(node, exp.Cast) and node.is_type('DATE'):
+        value = node.this
+    elif isinstance(node, exp.Date) and not (node.args.get('zone') or node.expressions):
+        value = node.this
+    else:
+        return None
+    if not isinstance(value, exp.Literal) or not value.is_string:
+        return None
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value.this):
+        return None
+    try:
+        return date.fromisoformat(value.this)
+    except ValueError:
+        return None
+
+def _validate_calendar_series(node):
+    from sqlglot import exp
+
+    start = _calendar_date(node.args.get('start'))
+    end = _calendar_date(node.args.get('end'))
+    step = node.args.get('step')
+    if (node.args.get('is_end_exclusive') or not start or not end
+            or not 1 <= (end - start).days + 1 <= MAX_ROWS
+            or not isinstance(step, exp.Interval) or not isinstance(step.this, exp.Literal)
+            or step.this.this != '1' or not isinstance(step.args.get('unit'), exp.Var)
+            or step.args['unit'].name.upper() != 'DAY'):
+        raise Error("本地 GENERATE_SERIES 需要有效的固定起止日期和 INTERVAL '1 day'，最多生成 "
+                    f"{MAX_ROWS} 天。")
+
+def validate_sql(sql, source, *, repair_local_dates=False, portfolio=False):
     import sqlglot
     from sqlglot import exp
     if not isinstance(sql,str) or not sql.strip() or len(sql)>60000:
         raise Error('SQL must contain 1–60000 characters')
+    if re.search(r'\$\{[^}]*\}',sql):
+        raise Error('SQL contains parameter macros (${...}); the executor does not expand them. Use explicit date literals for the disclosed window')
     dialect={'local':'duckdb','thinkingdata':'trino','odps':'hive','hologres':'postgres'}.get(source)
     if dialect is None:raise Error('Unknown query source')
     try:trees=sqlglot.parse(sql,read=dialect)
@@ -34,14 +71,58 @@ def validate_sql(sql, source):
     for node in tree.walk():
         if type(node).__name__ in forbidden:raise Error('SQL operation is not permitted')
         if isinstance(node,exp.Func):
+            if source == 'local':
+                if isinstance(node, exp.GenerateSeries):
+                    _validate_calendar_series(node)
+                    continue
+                # Unnest only a calendar that is independently validated during this walk.
+                if isinstance(node, exp.Explode) and isinstance(node.this, exp.GenerateSeries) and not node.expressions:
+                    continue
+                if isinstance(node, exp.Unnest) and len(node.expressions) == 1 and isinstance(node.expressions[0], exp.GenerateSeries):
+                    continue
             name=node.name.upper() if isinstance(node,exp.Anonymous) else node.sql_name().upper()
             if name in {'AND','OR','NOT','IN','LIKE','IS','BETWEEN','CASE','WHEN','ELSE'}:continue
-            if name not in FUNCTIONS:raise Error('Function is not in the read-only allowlist: '+name)
+            if name not in FUNCTIONS and not (portfolio and source == 'thinkingdata'
+                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY'}):
+                raise Error('Function is not in the read-only allowlist: '+name)
     ctes={x.alias_or_name.lower() for x in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
-        if not isinstance(table.this,exp.Identifier):raise Error('Table functions and file paths are forbidden')
+        if not isinstance(table.this,exp.Identifier):
+            if source == 'local' and isinstance(table.this, exp.GenerateSeries) and not (table.catalog or table.db):
+                continue
+            raise Error('Table functions and file paths are forbidden')
         if source=='local' and (table.catalog or table.db or table.name.lower() not in ctes|{'input'}):
             raise Error('Local SQL can reference only the selected asset as input')
+    if source=='local':
+        import duckdb
+
+        if repair_local_dates:
+            # SQLGlot parses DATE(value, '+1 day') as a time-zone expression.
+            # Translate only literal day modifiers before serializing to DuckDB.
+            changed=False
+            for node in reversed(list(tree.find_all(exp.Date))):
+                modifier=node.args.get('zone')
+                if modifier is None and not node.args.get('expressions'):
+                    continue
+                if not isinstance(modifier,exp.Literal) or not modifier.is_string:
+                    return validate_sql(sql,source)
+                match=re.fullmatch(r'([+-])\s*(\d+)\s+days?',modifier.this.strip(),re.I)
+                if not match or node.args.get('expressions'):
+                    return validate_sql(sql,source)
+                operator=exp.Add if match[1]=='+' else exp.Sub
+                node.replace(operator(this=exp.cast(node.this.copy(),'DATE'),expression=exp.Literal.number(match[2])))
+                changed=True
+            if changed:
+                return validate_sql(tree.sql(dialect='duckdb'),source)
+        try:
+            with duckdb.connect(':memory:',config={'enable_external_access':'false'}) as conn:
+                statements=conn.extract_statements(sql)
+        except duckdb.ParserException as ex:
+            if 'Wrong number of arguments provided to DATE function' in str(ex):
+                raise Error("本地 DuckDB 的 DATE() 只接受一个参数。加一天请用 CAST(日期 AS DATE) + 1。") from ex
+            raise Error('本地 DuckDB 无法解析这条 SQL。请检查日期写法、函数和括号。') from ex
+        if len(statements)!=1 or statements[0].type!=duckdb.StatementType.SELECT:
+            raise Error('本地 DuckDB 只允许执行一条只读 SELECT。')
     return sql
 
 class Queries:
@@ -64,11 +145,16 @@ class Queries:
     def asset(self,aid):
         a=self.store.asset(aid);s=self.store.source(a['source'])
         if s.get('role')!='backup' or any(blocked(p) for p in Path(a['path']).parts):raise Error('Select a registered backup data asset')
-        if not a['path'].lower().endswith(('.csv','.csv.gz','.tsv','.parquet','.sqlite','.sqlite3','.db')):raise Error('Unsupported backup format')
+        if not a['path'].lower().endswith(BACKUP_SUFFIXES):raise Error('Unsupported backup format')
         p=safe_path(s['root'],a['path']);st=p.stat()
         if st.st_size!=a['size'] or st.st_mtime_ns!=a['mtime_ns']:raise Error('Backup changed; rescan before querying',409)
         if st.st_size>128*1024*1024:raise Error('Interactive backup input limit is 128 MiB; choose a smaller partition')
         return a,p
+    def worksheets(self,aid):
+        from .excel import excel_sheets
+        _,path=self.asset(aid)
+        if path.suffix.lower()!='.xlsx':raise Error('只能为 Excel 工作簿读取工作表。')
+        return excel_sheets(path)
     def submit(self,d):
         source=d.get('source');sql=validate_sql(d.get('sql'),source)
         mapping=validate_identity(self.store.root,d)
@@ -84,17 +170,35 @@ class Queries:
         adapter=next((s.get('adapter') for s in self.sources() if s['source']==source and s.get('region')==region and s.get('project')==project),None)
         table=d.get('sqlite_table','')
         if not isinstance(table,str) or len(table)>200:raise Error('Invalid SQLite table')
+        worksheet=d.get('worksheet','')
+        if not isinstance(worksheet,str) or len(worksheet)>31:raise Error('无效的 Excel 工作表名称。')
+        if source=='local' and p.suffix.lower()=='.xlsx':
+            from .excel import select_excel_sheet
+            worksheet=select_excel_sheet(self.worksheets(aid),worksheet)
         title=self.store.text_field(d,'title',False) or 'Adhoc query'
+        r=dict(title=title,source=source,adapter=adapter,region=region,project=project,asset_id=aid,sqlite_table=table,sql=sql,provenance=provenance,state='queued',created_at=now(),validation=None)
+        if worksheet:
+            r['worksheet']=worksheet
+        r.update({k:d.get(k,'') for k in ('game','version','category')})
+        r.update(provider_route=mapping,auto=bool(d.get('auto')),ai=ai_metadata)
+        return self._enqueue(r)
+    def submit_portfolio(self, question, title):
+        from .portfolio import REPORT, window
+
+        start, end = window(question)
+        return self._enqueue(dict(title=title, question=question, source='thinkingdata', adapter='cli',
+                                  region='global', project='跨项目', game='跨项目月报', version='海外',
+                                  category='kpi', auto=True, state='queued', created_at=now(),
+                                  validation=None, portfolio=dict(report=REPORT, start=start.isoformat(),
+                                                                  end_exclusive=end.isoformat())))
+    def _enqueue(self,r):
         with self.lock:
             if len(self.active)>=2:raise Error('Two queries already running; wait for completion',429)
             rid=uuid.uuid4().hex;rel='workspace/adhoc/runs/'+rid
             self.store.local(rel).mkdir(parents=True)
-            r=dict(id=rid,path=rel,title=title,source=source,adapter=adapter,region=region,project=project,asset_id=aid,sqlite_table=table,sql=sql,provenance=provenance,state='queued',created_at=now(),validation=None)
-            r.update({k:d.get(k,'') for k in ('game','version','category')})
-            r['provider_route']=mapping
-            r['auto']=bool(d.get('auto'))
-            r['ai']=ai_metadata
-            self.store.local(rel+'/query.sql').write_text(sql,encoding='utf-8')
+            r.update(id=rid,path=rel)
+            if 'sql' in r:
+                self.store.local(rel+'/query.sql').write_text(r['sql'],encoding='utf-8')
             self.save(r);self.active.add(rid)
             threading.Thread(target=self.execute,args=(rid,),daemon=True).start()
             return r

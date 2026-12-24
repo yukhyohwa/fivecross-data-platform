@@ -51,13 +51,15 @@ with tempfile.TemporaryDirectory(dir=TEMP) as td:
                 expect(page.locator('.message.assistant')).to_contain_text(proposed,timeout=20000)
                 expect(page.locator('.message.error')).to_have_count(0);expect(page.locator('#chat-send')).to_be_enabled()
                 first=server.store.records('run')[0];assert first['state']=='needs_clarification'
-                page.get_by_role('button',name='统一资产库',exact=True).click();page.get_by_role('button',name='执行查询',exact=True).click()
+                page.get_by_role('button',name='知识库',exact=True).click();page.get_by_role('button',name='智能问数',exact=True).click()
                 expect(page.locator('.message.assistant')).to_contain_text(proposed)
                 page.reload();expect(page.locator('.message.assistant')).to_contain_text(proposed)
                 page.locator('#nl-question').fill('确认');page.locator('#chat-send').click()
                 expect(page.locator('.message.result')).to_contain_text('查询完成',timeout=20000)
                 expect(page.locator('.run-result tbody tr')).to_have_count(1)
                 expect(page.locator('.run-result tbody')).to_contain_text('12')
+                expect(page.locator('.chat-stream .run-result')).to_be_visible()
+                expect(page.locator('.query-side .run-result')).to_have_count(0)
                 assert len(requests)==2 and requests[1]['current_run_id']==first['id'],requests
                 assert captured[1]['dialogue'][-2:]==[dict(role='assistant',content=proposed),dict(role='user',content='确认')]
                 assert captured[0]['calendar_context']['inferred_month']['year']==2026

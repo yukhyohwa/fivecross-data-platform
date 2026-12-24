@@ -2,7 +2,7 @@
 from __future__ import annotations
 import hashlib, json, re
 from pathlib import Path
-from .core import Error, now
+from .core import Error, now, safe_bytes
 
 BASE = Path('C:/Users/5xgames/Desktop/github')
 
@@ -16,6 +16,15 @@ def _version(path):
     for v in ('gl','tc','kr','cn','tw','jp','sg','global','overseas'):
         if re.search(r'(^|[_/.-])'+re.escape(v)+r'([_/.-]|$)',s): return v
     return 'unversioned'
+
+def version_variants(v):
+    """TW/TC are the same Traditional-Chinese market under different directory tokens."""
+    if v == 'tw':
+        return {'tw', 'tc'}
+    if v == 'tc':
+        return {'tc', 'tw'}
+    return {v}
+
 
 def sanitize_method(text):
     """Retain architecture-independent business reasoning only."""
@@ -83,6 +92,18 @@ def build(store):
                 if reviewed and reviewed['source_sha256']!=sha(_read(p)):raise Error('Methodology source changed; review its business summary before sync: '+p.name,409)
                 text=reviewed['text'] if reviewed else sanitize_method(p.read_text(encoding='utf-8-sig'))
                 if text: add('methodology',p,str(p.relative_to(BASE)).replace('\\','/'),text,kind='business-method',knowledge_category='general_knowledge',game='__generic__',version='unversioned',architecture_agnostic=True,source_sha256=sha(_read(p)),reviewed=bool(reviewed))
+    # Reference collections use an explicit document list and their own browse group.
+    for collection in config.get('knowledge_collections', []):
+        base = store.root / collection['root']
+        if not base.is_dir():
+            continue
+        for rel in collection['documents']:
+            if Path(rel).suffix.lower() != '.md':
+                raise Error('Knowledge collections accept Markdown documents only')
+            text = safe_bytes(base, rel).decode('utf-8')
+            add('methodology', base / rel, Path(rel).as_posix(), text,
+                kind='reference-document', knowledge_category='general_knowledge',
+                game=collection['id'], version='unversioned', collection_label=collection['label'])
     # Cases are strictly README.md; outputs and SQL are intentionally not traversed.
     cases=BASE/'fivecross-analysis-cases'
     if cases.is_dir():
@@ -125,6 +146,19 @@ def load(store):
     if not p.is_file(): return []
     return json.loads(p.read_text(encoding='utf-8'))
 
+def projects(store):
+    """Project-first overview: one card per game with per-layer counts."""
+    agg={}
+    for e in load(store):
+        g=e.get('game','unknown')
+        a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('database','methodology','cases','sql')}))
+        if e.get('collection_label'):
+            a['label'] = e['collection_label']
+        a['total']+=1
+        if e.get('layer') in a['by_layer']:a['by_layer'][e['layer']]+=1
+    items=[agg[g] for g in sorted(agg,key=lambda g:(g.startswith('__'),g))]
+    return dict(items=items,total=sum(a['total'] for a in items))
+
 def browse(store,q='',layer='',game='',limit=100,offset=0):
     try:limit=max(1,min(200,int(limit)));offset=max(0,int(offset))
     except (ValueError,TypeError):raise Error('Invalid pagination')
@@ -132,7 +166,7 @@ def browse(store,q='',layer='',game='',limit=100,offset=0):
     selected=[]
     for e in load(store):
         if layer and e['layer']!=layer or game and e['game']!=game:continue
-        if q and q.lower() not in (e['source_path']+' '+e['text']).lower():continue
+        if q and q.lower() not in (e.get('collection_label','')+' '+e['source_path']+' '+e['text']).lower():continue
         selected.append({**{k:v for k,v in e.items() if k not in ('text','stored_path')},'id':sha((e['source']+'\0'+e['sha256']).encode())})
     selected.sort(key=lambda e:(e['layer'],e['game'],e['source_path']))
     return dict(items=selected[offset:offset+limit],total=len(selected),limit=limit,offset=offset)
@@ -155,14 +189,14 @@ def search(store, game, version, category='', keywords='', source=''):
     terms=[x for x in str(keywords).lower().split() if x]
     out=[]
     for e in load(store):
-        if e.get('game') not in (game,'__generic__','__shared__') or (version and e.get('version') not in (version,'unversioned')): continue
+        if e.get('game') not in (game,'__generic__','__shared__') or (version and e.get('version') not in version_variants(version)|{'unversioned'}): continue
         hay=(e.get('source_path','')+' '+e.get('text','')).lower()
         if e['layer']=='sql':
             dialect=e.get('dialect','')
             if source and dialect not in {'thinkingdata':{'trino'},'odps':{'maxcomputer','maxcompute'},'hologres':{'hologres'},'local':set()}.get(source,set()):continue
             # Executable examples need an explicit matching version; broad game
             # rules may explain mappings, unversioned SQL must not supply schema.
-            if e.get('version')!=version:continue
+            if e.get('version') not in version_variants(version):continue
         if e['layer']=='methodology' and category:
             words={'payment':('收入','付费','充值','营收','revenue','payment','ltv','买量','roi'),'kpi':('留存','活跃','kpi','dau','retention'),'event':('活动','event','campaign'),'schema':('埋点','schema','字段')}.get(category,())
             if words and not any(w in hay for w in words):continue

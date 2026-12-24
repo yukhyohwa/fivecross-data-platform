@@ -21,4 +21,28 @@ class KnowledgeTests(unittest.TestCase):
                 # No configured external tree means sync remains local and status is not ready until built.
                 self.assertTrue(k.status(s)['stale']); out=k.build(s); self.assertFalse(k.status(s)['stale']); self.assertTrue((base/'.harness/knowledge/manifest.json').is_file()); self.assertFalse((base/'source.md').read_bytes()!=b'x')
             finally:k.BASE=old
+    def test_tracking_collection_browses_selected_docs_under_its_label(self):
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td)
+            root=base/'harness'
+            framework=root/'knowledge/events-validation'
+            (framework/'docs').mkdir(parents=True)
+            rules=framework/'docs/acceptance-rules.md'
+            rules.write_text('# 埋点验收规则\n区分没有事件与属性全空。',encoding='utf8')
+            (framework/'docs/unlisted.md').write_text('outside the collection',encoding='utf8')
+            collection={'id':'__tracking_validation__','label':'埋点检验','root':'knowledge/events-validation',
+                        'documents':['docs/acceptance-rules.md']}
+            (root/'config.json').write_text(json.dumps({'sources':[],'knowledge_collections':[collection]}),encoding='utf8')
+            store=Store(root)
+            old=k.BASE;k.BASE=base
+            try:
+                k.build(store)
+                project=k.projects(store)['items'][0]
+                self.assertEqual((project['label'],project['total']),('埋点检验',1))
+                items=k.browse(store,q='属性全空',game=collection['id'])['items']
+                self.assertEqual([item['source_path'] for item in items],collection['documents'])
+                self.assertEqual(k.detail(store,items[0]['id'])['text'].encode('utf8'),rules.read_bytes())
+                self.assertEqual(k.browse(store,q='outside the collection')['total'],0)
+                self.assertEqual(k.search(store,'slam_dunk','kr','schema'),[])
+            finally:k.BASE=old
 if __name__=='__main__': unittest.main()

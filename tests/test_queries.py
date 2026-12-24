@@ -11,6 +11,7 @@ import time
 import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
+from openpyxl import Workbook
 from harness.core import Store,Error,safe_path
 from harness.query import Queries,validate_sql,METHOD_FIELDS
 from harness.server import make_server
@@ -35,8 +36,8 @@ class QueryTests(unittest.TestCase):
             if not self.q.active:break
             time.sleep(.1)
         self.tmp.cleanup()
-    def completed(self,filename='rows.csv',sql='SELECT category,SUM(amount) AS total FROM input GROUP BY category ORDER BY category'):
-        r=self.q.submit(dict(source='local',asset_id=self.assets[filename],sql=sql))
+    def completed(self,filename='rows.csv',sql='SELECT category,SUM(amount) AS total FROM input GROUP BY category ORDER BY category',**options):
+        r=self.q.submit(dict(source='local',asset_id=self.assets[filename],sql=sql,**options))
         for _ in range(200):
             r=self.q.get(r['id'])
             if r['state'] not in ('queued','running'):break
@@ -50,12 +51,71 @@ class QueryTests(unittest.TestCase):
             for sql in ('SELECT 1; DELETE FROM t','SELECT custom_remote_function(1)','SELECT pg_read_file(\'x\')'):
                 with self.subTest(source=source,sql=sql),self.assertRaises(Error):validate_sql(sql,source)
         validate_sql('WITH x AS (SELECT COUNT(*) n FROM input) SELECT n FROM x','local')
+    def test_generated_sqlite_date_modifier_is_repaired_for_local_duckdb(self):
+        sql="""WITH RECURSIVE days(day) AS (
+            SELECT DATE('2020-04-27')
+            UNION ALL
+            SELECT DATE(day, '+1 day') FROM days WHERE day < DATE '2020-04-29'
+        ) SELECT day FROM days ORDER BY day"""
+        with self.assertRaisesRegex(Error,'DuckDB'):
+            validate_sql(sql,'local')
+        repaired=validate_sql(sql,'local',repair_local_dates=True)
+        result=self.completed(sql=repaired)
+        self.assertEqual(self.q.preview(result['id'])['rows'],[['2020-04-27'],['2020-04-28'],['2020-04-29']])
+        with self.assertRaisesRegex(Error,'DuckDB'):
+            validate_sql("SELECT DATE(DATE '2020-04-27', 'UTC')", 'local', repair_local_dates=True)
+    def test_local_bounded_calendar_series(self):
+        series = "generate_series(DATE '2020-07-29', DATE '2020-07-31', INTERVAL '1 day')"
+        result = self.completed(sql=f"""WITH calendar AS (
+            SELECT CAST(day AS DATE) AS day FROM {series} AS dates(day)
+        ), daily AS (
+            SELECT DATE '2020-07-30' AS day, SUM(amount) AS revenue FROM input
+        ) SELECT day, revenue FROM calendar LEFT JOIN daily USING (day) ORDER BY day""")
+        self.assertEqual(self.q.preview(result['id'])['rows'],
+                         [['2020-07-29', ''], ['2020-07-30', '12'], ['2020-07-31', '']])
+        validate_sql(f'SELECT UNNEST({series}) AS day', 'local')
+        validate_sql(f'SELECT * FROM UNNEST({series}) AS dates(day)', 'local')
+        for sql in (
+            f'SELECT * FROM main.{series}',
+            'SELECT * FROM generate_series(1, 10000000)',
+            "SELECT * FROM generate_series(DATE '2020-07-29', CURRENT_DATE, INTERVAL '1 day')",
+            "SELECT * FROM generate_series(DATE '2020-07-29', DATE '2400-07-31', INTERVAL '1 day')",
+            "SELECT * FROM generate_series(DATE '2020-07-29', DATE '2020-07-31', INTERVAL '1 second')",
+            "SELECT * FROM generate_series(DATE '2020-07-32', DATE '2020-07-31', INTERVAL '1 day')",
+            'SELECT * FROM UNNEST([1, 2])',
+        ):
+            with self.subTest(sql=sql), self.assertRaises(Error):
+                validate_sql(sql, 'local')
+        with self.assertRaises(Error):
+            validate_sql(f'SELECT * FROM {series}', 'hologres')
     def test_formats_and_fresh_runs(self):
         ids=[]
         for name in self.assets:
             r=self.completed(name);ids.append(r['id']);self.assertEqual(self.q.preview(r['id'])['rows'],[['a','5'],['b','7']])
             _,p=self.q.result(r['id']);self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),r['sha256'])
         self.assertEqual(len(ids),len(set(ids)));self.assertEqual((self.backup/'rows.csv').read_bytes(),self.payload)
+    def test_xlsx_reads_selected_worksheet_as_input_without_writing_workbook(self):
+        book=Workbook()
+        book.active.title='说明'
+        book.active.append(['note'])
+        sheet=book.create_sheet('收入')
+        sheet.append(['category','amount'])
+        sheet.append(['a',2.5])
+        sheet.append(['a',3])
+        path=self.backup/'history.xlsx'
+        book.save(path)
+        book.close()
+        original=path.read_bytes()
+        self.s.scan()
+        self.assets['history.xlsx']=next(a['id'] for a in self.s.assets()['items'] if a['name']=='history.xlsx')
+        aid=self.assets['history.xlsx']
+        self.assertEqual(self.q.worksheets(aid),['说明','收入'])
+        with self.assertRaisesRegex(Error,'工作表'):
+            self.q.submit(dict(source='local',asset_id=aid,sql='SELECT * FROM input'))
+        result=self.completed('history.xlsx',worksheet='收入')
+        self.assertEqual(self.q.preview(result['id'])['rows'],[['a','5.5']])
+        self.assertEqual(result['receipt']['metadata']['worksheet'],'收入')
+        self.assertEqual(path.read_bytes(),original)
     def test_paths_source_mutation_and_route(self):
         for aid in ('../rows.csv','C:/secret.csv','https://evil/x'):
             with self.assertRaises(Error):self.q.submit(dict(source='local',asset_id=aid,sql='SELECT 1'))

@@ -1,1 +1,33 @@
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#17202a;background:#f6f8fb;--ink:#17202a;--muted:#718096;--line:#dfe5ec;--panel:#fff;--blue:#2563eb;--green:#0f766e;--soft:#eef4ff}*{box-sizing:border-box}
+:root {
+  font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: #172a28;
+  background: #f3f6f5;
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --ink: #172a28;
+  --muted: #546763;
+  --line: #dce5e2;
+  --control-line: #c8d6d1;
+  --page: #f3f6f5;
+  --panel: #fff;
+  --surface: #f5f8f7;
+  --accent: #087263;
+  --accent-strong: #075a4e;
+  --accent-line: #c0ded5;
+  --soft: #e9f6f1;
+  --green: #08684f;
+  --red: #ab263a;
+  --soft-red: #fff0f2;
+  --radius: 18px;
+  --shadow: 0 1px 2px #183d2f06, 0 8px 20px -14px #1a423c28;
+  --gutter: clamp(20px, 2.65vw, 42px);
+  --header-height: 64px;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select, textarea { font: inherit; }
+a { color: var(--accent-strong); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+::selection { background: #c5e8dc; color: var(--ink); }

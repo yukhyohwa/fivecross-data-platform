@@ -1,4 +1,4 @@
-"""Live provider + browser acceptance. Never replaces failed AI with fake SQL."""
+"""Live provider acceptance over the Harness API."""
 import json,os,threading,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -7,7 +7,6 @@ os.environ.update(TMP=str(runtime),TEMP=str(runtime),TMPDIR=str(runtime))
 from harness.server import make_server
 from harness.core import Store
 import requests
-from playwright.sync_api import sync_playwright
 s=Store();server=make_server(s,0);threading.Thread(target=server.serve_forever,daemon=True).start();base='http://127.0.0.1:'+str(server.server_port)
 def post(path,d):
     r=requests.post(base+'/api/'+path,json=d,timeout=210)
@@ -33,5 +32,7 @@ for question in ('Return the constant integer 1 as connectivity_test. No busines
 # The React/Vite UI has its own acceptance script in browser_acceptance.py.
 report['browser']={'delegated_to':'tests/browser_acceptance.py'}
 server.shutdown();server.server_close()
-(ROOT/'verification/nl-live-acceptance.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+report_path=ROOT/'verification/nl-live-acceptance.json'
+report_path.parent.mkdir(parents=True,exist_ok=True)
+report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(dict(chat=report['chat'],attempts=[dict(generation=x.get('generation'),run_id=x.get('run',{}).get('id'),context_id=x['context']['body'].get('id')) for x in report['attempts']],browser=report['browser']),ensure_ascii=False))

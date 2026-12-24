@@ -6,12 +6,13 @@ from playwright.sync_api import sync_playwright,expect
 from harness.core import Store
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'verification/resume-20261205';URL='http://127.0.0.1:8770'
+OUT.mkdir(parents=True,exist_ok=True)
 report={'ok':False};errors=[]
 with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=str(ROOT/'.venv/browser/chrome-win64/chrome.exe'),headless=True)
  page=browser.new_page(viewport={'width':1600,'height':1100});page.on('pageerror',lambda e:errors.append(str(e)))
  try:
-  page.goto(URL);expect(page.get_by_role('heading',name='数据综合客户端')).to_be_visible()
+  page.goto(URL);expect(page.get_by_role('heading',name='智能问数')).to_be_visible()
   page.locator('#nl-question').fill('韩国蜡笔小新2026年11月26日至11月27日每天收入，按韩国时间、美元统计。')
   with page.expect_response(lambda r:r.url.endswith('/api/ai/ask') and r.request.method=='POST') as submission:
    page.locator('#chat-send').click()
@@ -39,9 +40,11 @@ with sync_playwright() as pw:
   dest=OUT/'browser-result.csv';info.value.save_as(str(dest));assert dest.read_bytes()==(ROOT/query['path']/'result.csv').read_bytes()
   report['download_matches_verified_result']=True
   page.screenshot(path=str(OUT/'query-result.png'),full_page=True)
-  page.get_by_role('button',name='统一资产库',exact=True).click()
+  page.get_by_role('button',name='知识库',exact=True).click()
+  page.get_by_role('button',name='蜡笔小新').click()
+  page.get_by_role('button',name='蜡笔小新',exact=False).click()
   page.get_by_label('资料分类').select_option('cases')
-  page.get_by_role('button',name='List 模式',exact=True).click()
+  page.get_by_role('button',name='列表',exact=True).click()
   expect(page.locator('.asset-list .asset-row').first).to_be_visible()
   assert page.get_by_text('阿里云备份',exact=True).count()==0
   expect(page.locator('.asset-list .asset-row button').first).to_contain_text('README.md')
@@ -50,7 +53,7 @@ with sync_playwright() as pw:
   expect(page.locator('pre')).to_be_visible()
   report['cases_readme_preview']=True
   page.get_by_role('button',name='关闭预览',exact=True).click()
-  page.get_by_role('button',name='文件夹模式',exact=True).click()
+  page.get_by_role('button',name='文件夹',exact=True).click()
   page.locator('.folder summary').first.click();expect(page.locator('.folder[open] .asset-row').first).to_be_visible()
   report['folder_and_list_modes']=True
   page.screenshot(path=str(OUT/'cases-library.png'),full_page=True)

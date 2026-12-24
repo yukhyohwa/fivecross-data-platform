@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "synced_at": "2026-12-03T17:00:47+08:00",
+  "timezone": "Asia/Shanghai",
+  "snapshot_version": "9b22c46a7ced",
+  "source_root": "C:\\Users\\5xgames\\Desktop\\github\\fivecross-sql-lib",
+  "source_git_head": "230b260fd3a07502b745227abf6abbc98e25e890",
+  "rule_count": 10,
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "9b289308bd01127c50154f6fa2545353ef47b6ef93a260d3d68e7efae4e13734",
+      "source_modified_at": "2026-11-19T11:05:47+08:00",
+      "source_last_commit": "230b260fd3a07502b745227abf6abbc98e25e890",
+      "source_last_commit_at": "2026-12-01T17:46:25+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "DATA_SOURCES.md",
+      "sha256": "74c888d3c2be63260f1fbc8eb05d7225b0d1ec9315b514719428bb8098e88360",
+      "source_modified_at": "2026-11-10T13:26:03+08:00",
+      "source_last_commit": "ef1818a564f2241ed4d2ae633f11fc0d4d07580a",
+      "source_last_commit_at": "2026-11-11T10:41:51+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/captain_tsubasa/GAME_LOGIC_RULES.md",
+      "sha256": "813b2983a9f5f1d6584a7bf0f5d9071fb861a6cc3f8a33c5fedadddc17243151",
+      "source_modified_at": "2026-11-10T13:21:38+08:00",
+      "source_last_commit": "ef1818a564f2241ed4d2ae633f11fc0d4d07580a",
+      "source_last_commit_at": "2026-11-11T10:41:51+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/crayon_shinchan/GAME_LOGIC_RULES.md",
+      "sha256": "bf095370589b0871bbe98c9ccee62b8b2462bc1194a9f81ebe95de75285f4de9",
+      "source_modified_at": "2026-11-27T20:11:38+08:00",
+      "source_last_commit": "230b260fd3a07502b745227abf6abbc98e25e890",
+      "source_last_commit_at": "2026-12-01T17:46:25+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/GAME_LOGIC_RULES.md",
+      "sha256": "dd495f7baa89dfb53b0904b742440e8276c31f8301f0d05e2b3562e7f39ac237",
+      "source_modified_at": "2026-11-10T13:21:38+08:00",
+      "source_last_commit": "ef1818a564f2241ed4d2ae633f11fc0d4d07580a",
+      "source_last_commit_at": "2026-11-11T10:41:51+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/jump_assemble/GAME_LOGIC_RULES.md",
+      "sha256": "69b16ddc3abe0832164c685ef8edff6279d80853ffc4249f68f416bd9dc862b0",
+      "source_modified_at": "2026-10-21T15:50:19+08:00",
+      "source_last_commit": "c9fa57749534a367c1cb0fc7eaa946acbfdef68b",
+      "source_last_commit_at": "2026-10-22T15:26:31+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/kurokos_basketball/GAME_LOGIC_RULES.md",
+      "sha256": "0b1d0dee63e1e20f7bc5b2b28539b738ff1441faa548a95e4ff0290c94155529",
+      "source_modified_at": "2026-08-12T14:57:27+08:00",
+      "source_last_commit": "bb7ff986dd7fb84281650285ea368d74d10e8f4b",
+      "source_last_commit_at": "2026-08-13T16:29:05+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/new_three_kingdoms/GAME_LOGIC_RULES.md",
+      "sha256": "42d226822fae09852a3617b17e9e37202dce2f00adf9bf9e4b783fa138b4fa0f",
+      "source_modified_at": "2026-08-21T16:53:59+08:00",
+      "source_last_commit": "30cc6b2c56f53e5d13517c86284737c15b901a83",
+      "source_last_commit_at": "2026-08-21T17:06:21+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/saint_seiya2/GAME_LOGIC_RULES.md",
+      "sha256": "d8270b70c86a90585ddc28185e5ba9dc9468e518dd1948679d93a887dcdab4b3",
+      "source_modified_at": "2026-08-21T16:53:59+08:00",
+      "source_last_commit": "30cc6b2c56f53e5d13517c86284737c15b901a83",
+      "source_last_commit_at": "2026-08-21T17:06:21+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/saint_seiya3/GAME_LOGIC_RULES.md",
+      "sha256": "cf744ead3674d2be2cb3631c5d6fa468c189ada45a361d32779f8e7bf57aa2e7",
+      "source_modified_at": "2026-08-21T16:53:59+08:00",
+      "source_last_commit": "30cc6b2c56f53e5d13517c86284737c15b901a83",
+      "source_last_commit_at": "2026-08-21T17:06:21+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/slam_dunk/GAME_LOGIC_RULES.md",
+      "sha256": "c32a74a0381afc136e47a6e9c860a1a021a7c5201a7b3e597c7172fdb3f9901f",
+      "source_modified_at": "2026-08-18T13:03:16+08:00",
+      "source_last_commit": "748db712a0c48bf7664192d8f8475e4be38aabd7",
+      "source_last_commit_at": "2026-08-19T13:40:51+08:00",
+      "source_has_uncommitted_changes": false
+    },
+    {
+      "path": "games/street_rivals/GAME_LOGIC_RULES.md",
+      "sha256": "2cece44a4c25242e01e8516fc62f625b417a8e13db149da85fddfe425c121906",
+      "source_modified_at": "2026-10-27T11:31:55+08:00",
+      "source_last_commit": "c74c6f22507e5d4669bf1233b736717084d44057",
+      "source_last_commit_at": "2026-10-29T16:49:34+08:00",
+      "source_has_uncommitted_changes": false
+    }
+  ],
+  "retained_obsolete_paths": []
+}

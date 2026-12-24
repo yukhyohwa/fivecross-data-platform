@@ -33,13 +33,22 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/knowledge':
                 from .knowledge import browse
                 params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','layer','game','limit','offset'}};out=browse(s,**params)
+            elif path=='/api/knowledge/projects':
+                from .knowledge import projects as knowledge_projects
+                out=knowledge_projects(s)
             elif path.startswith('/api/knowledge/') and len(path.split('/'))==4:
                 from .knowledge import detail
                 out=detail(s,path.split('/')[-1])
             elif path=='/api/health/thinkingdata-cli':
                 from .connectors import cli_status
-                out=cli_status(s.root)
+                region=parse_qs(url.query).get('region',['global'])[-1]
+                out=cli_status(s.root,region)
             elif path=='/api/ai/settings':out=self.server.ai.public()
+            elif path=='/api/ai/models':out=self.server.ai.model_options(parse_qs(url.query).get('base_url',[''])[-1])
+            elif path=='/api/skills':out=self.server.ai.skills.list()
+            elif path.startswith('/api/skills/') and len(path.split('/'))==4:out=self.server.ai.skills.detail(path.split('/')[-1])
+            elif path=='/api/dashboards':out=self.server.dashboards.list()
+            elif len(path.split('/'))==5 and path.startswith('/api/dashboards/') and path.endswith('/result'):out=self.server.dashboards.result(path.split('/')[3])
             elif path=='/api/query-sources':out=dict(items=self.server.queries.sources())
             elif path=='/api/runs':out=dict(items=s.records('run'))
             elif path=='/api/method-cases':out=dict(items=s.records('method_case'))
@@ -55,6 +64,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/sources':out=dict(items=s.health(),total=len(s.sources))
             elif path=='/api/assets':
                 params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','source','kind','limit','offset'}};out=s.assets(**params)
+            elif path.startswith('/api/assets/') and len(path.split('/'))==5 and path.endswith('/worksheets'):
+                out=dict(items=self.server.queries.worksheets(path.split('/')[-2]))
             elif path.startswith('/api/assets/') and len(path.split('/'))==4:out=s.detail(path.split('/')[-1])
             elif path in ['/api/promotions','/api/tasks']:
                 items=s.records('promotion' if path.endswith('promotions') else 'task');out=dict(items=items,total=len(items))
@@ -66,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not p.is_file():
                     p=dist/'index.html'
                 if not p.is_file():raise Error('React frontend is not built; run `cd frontend && npm run build`',404)
-                data=p.read_bytes();ext=p.suffix.lower();ctype={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml'}.get(ext,'application/octet-stream');self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(data);return
+                data=p.read_bytes();ext=p.suffix.lower();ctype={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'}.get(ext,'application/octet-stream');self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(data);return
             else:raise Error('Route not found',404)
             self.send_json(out)
         except Error as e:self.send_json(dict(error=str(e)),e.status)
@@ -95,12 +106,19 @@ class Handler(BaseHTTPRequestHandler):
             parts=urlsplit(self.path).path.strip('/').split('/');s=self.server.store;status=200
             if parts==['api','ai','retrieve']:out=self.server.ai.retrieval.search(d)
             elif parts==['api','ai','settings']:out=self.server.ai.settings(d)
+            elif parts==['api','skills']:out=self.server.ai.skills.select(d.get('selected'))
+            elif parts==['api','skills','import']:out=self.server.ai.skills.import_markdown(d.get('id'),d.get('text'));status=201
             elif parts==['api','ai','import-platform']:out=self.server.ai.import_platform()
             elif parts==['api','ai','test']:out=self.server.ai.test()
             elif parts==['api','ai','context']:out=self.server.ai.context(d)
             elif parts==['api','ai','generate']:out=self.server.ai.generate(d)
             elif parts in (['api','ai','ask'],['api','ai','auto-query']):out=self.server.ai.auto_query(d);status=202
+            elif parts==['api','dashboards']:out=self.server.dashboards.create(d);status=201
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='refresh':out=self.server.dashboards.refresh(parts[2])
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='update':out=self.server.dashboards.update(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='delete':out=self.server.dashboards.delete(parts[2])
             elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='analyze':out=self.server.ai.analyze(parts[2],d.get('question',''))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='validate':out=self.server.queries.validate(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='promote':out=self.server.queries.promote(parts[2],d);status=201
             elif parts==['api','scan']:out=s.scan()
@@ -131,4 +149,7 @@ def make_server(store=None,port=8770):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True;server.store=store or Store();server.queries=Queries(server.store)
     from .ai import AI
     server.ai=AI(server.store,server.queries);server.queries.ai=server.ai
+    from .dashboards import Dashboards,start_scheduler
+    server.dashboards=Dashboards(server.store,server.queries,server.ai)
+    server.scheduler=start_scheduler(server.dashboards)
     return server

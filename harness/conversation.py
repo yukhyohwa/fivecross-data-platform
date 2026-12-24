@@ -15,6 +15,14 @@ def calendar_context(question, today=None):
             in_progress=year==today.year and month==today.month)
     return context
 
+ANALYSIS_WORDS = ('构成', '占比', '份额', '结构', '下滑', '下降', '增长', '趋势', '对比', '同比', '环比', '为什么', '分析', '解读', '哪些', '明显')
+
+
+def analysis_intent(question):
+    """Analysis-type requests need interpretation of the result, not just rows."""
+    return any(w in str(question) for w in ANALYSIS_WORDS)
+
+
 def pending_clarification(run):
     value=run.get('clarification')
     if isinstance(value,dict):return value.get('message','')

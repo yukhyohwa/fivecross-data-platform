@@ -45,6 +45,23 @@ class AITests(unittest.TestCase):
         with patch.object(self.a,'chat',return_value=self.plan('DROP TABLE x')):
             with self.assertRaises(Error):self.a.generate(dict(context_id=ctx['id'],context_confirmed=True))
         with self.assertRaises(Error):self.a.generate(dict(context_id=ctx['id']))
+
+    def test_project_skills_require_enable_and_are_saved_in_context(self):
+        skill=self.a.skills
+        text='---\nname: metrics\ndescription: SQL conventions\n---\nUse a documented date window.'
+        with self.assertRaises(Error):
+            skill.import_markdown('../outside',text)
+        skill.import_markdown('metrics',text)
+        self.assertNotIn('query_skills',self.a.context(self.request)['context'])
+        skill.select(['metrics'])
+        ctx=self.a.context(self.request)
+        self.assertEqual(ctx['context']['query_skills'],[skill.detail('metrics')])
+        self.assertIn('query_skills',ctx['system'])
+        with self.assertRaises(Error):
+            skill.import_markdown('metrics','Other text')
+        skill.select([])
+        self.assertNotIn('query_skills',self.a.context(self.request)['context'])
+        self.assertEqual(self.s.record(ctx['id'],'ai_context')['context']['query_skills'][0]['text'],text)
     def test_edits_revision_provenance(self):
         ctx=self.a.context(self.request)
         with patch.object(self.a,'chat',return_value=self.plan('SELECT 1')):draft=self.a.generate(dict(context_id=ctx['id'],context_confirmed=True))
@@ -69,6 +86,15 @@ class AITests(unittest.TestCase):
             response=post.return_value.__enter__.return_value;response.status_code=429;response.text=key
             with self.assertRaisesRegex(Error,'HTTP 429') as e:self.a.chat([])
             self.assertNotIn(key,str(e.exception))
+    def test_saved_key_persists_and_overrides_env(self):
+        key='fixture-saved-key'
+        self.a.settings(dict(base_url='https://example.com/v1',model='test',api_key=key))
+        fresh=AI(self.s,self.q)
+        with patch.dict('os.environ',{'AI_API_KEY':'fixture-env-key'}):
+            self.assertEqual(protect(fresh.config()['key_protected'],True),key)
+            self.assertEqual(fresh.public()['key_source'],'saved')
+        self.a.settings(dict(base_url='https://example.com/v1',model='test'))
+        self.assertEqual(protect(self.a.config()['key_protected'],True),key)
     def test_env_key_does_not_make_connection_check_falsely_stale(self):
         with patch.dict('os.environ',{'AI_API_KEY':'fixture-environment-key'}),patch.object(self.a,'chat',return_value='OK'):
             result=self.a.test()

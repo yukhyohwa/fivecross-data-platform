@@ -28,6 +28,26 @@
       "evidence": "Live project.info.get on 2026-12-05: 24 = 小新_KR_CB, available_time_zones=[9]; SQL Library DATA_SOURCES.md"
     },
     {
+      "game": "crayon_shinchan",
+      "version": "tw",
+      "source": "thinkingdata",
+      "region": "global",
+      "project": "18",
+      "event_project": "18",
+      "project_name": "小新_TC_OB",
+      "evidence": "2026-12-24 live project.info.list + project.info.get on https://ss-web.5xgames.com: 18 = 小新_TC_OB, time_zone_enabled=false, available_time_zones=[] (no zone_offset sent); SQL Library DATA_SOURCES.md: Crayon Shin-chan TW = ta.v_event_18"
+    },
+    {
+      "game": "jump_assemble",
+      "version": "tw",
+      "source": "thinkingdata",
+      "region": "global",
+      "project": "23",
+      "event_project": "23",
+      "project_name": "JUMP_TC_OB",
+      "evidence": "2026-12-24 live project.info.get on https://ss-web.5xgames.com: 23 = JUMP_TC_OB, time_zone_enabled=false, available_time_zones=[] (no zone_offset sent); SQL Library DATA_SOURCES.md: Jump Assemble TW = ta.v_event_23 (3v3, includes migrated CBT data)"
+    },
+    {
       "game": "jump_assemble",
       "version": "cn",
       "source": "thinkingdata",
@@ -56,7 +76,43 @@
       "label": "分析案例",
       "role": "cases",
       "root": "C:/Users/5xgames/Desktop/github/fivecross-analysis-cases"
+    },
+    {
+      "id": "aliyun-backup",
+      "label": "备份数据",
+      "role": "backup",
+      "root": "C:/Users/5xgames/Desktop/github/fivecross-aliyun-backup"
     }
   ],
-  "methodology_curation": "docs/methodology-curation.json"
+  "methodology_curation": "docs/methodology-curation.json",
+  "knowledge_collections": [
+    {
+      "id": "__prerequisite_knowledge__",
+      "label": "前置知识库",
+      "root": "knowledge/prerequisite",
+      "documents": [
+        "01-KPI与留存LTV口径-TA参考.md",
+        "02-收入币种与汇率-TA参考.md",
+        "03-新老回流分层-TA参考.md",
+        "04-测试与水军排除-TA参考.md",
+        "05-完整性-TA参考.md",
+        "06-日期线与窗口进度-TA参考.md",
+        "07-预测与LTV方法-TA参考.md",
+        "08-粒度与必问纪律-TA参考.md",
+        "09-买量归因方法-TA参考.md",
+        "10-交付与导出.md",
+        "11-埋点检验方法-TA参考.md"
+      ]
+    },
+    {
+      "id": "__tracking_validation__",
+      "label": "埋点检验",
+      "root": "C:/Users/5xgames/Desktop/github/thinkingdata-events-validation",
+      "documents": [
+        "README.md",
+        "docs/acceptance-rules.md",
+        "docs/architecture.md"
+      ]
+    }
+  ]
 }

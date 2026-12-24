@@ -12,10 +12,16 @@ from .routing import validate_identity,validate_tables
 def main():
     s=Store(os.environ.get('HARNESS_ROOT'));r=s.record(sys.argv[1],'run');dest=s.local(r['path']);receipt=dict(ok=False,run_id=r['id'],started_at=now())
     try:
-        validate_sql(r['sql'],r['source'])
-        mapping=validate_identity(s.root,r)
-        validate_tables(r['sql'],r,mapping)
-        columns,rows,meta=(local_query if r['source']=='local' else cloud_query)(s,r)
+        if r.get('portfolio'):
+            from .portfolio import REPORT, collect
+            if r['source'] != 'thinkingdata' or r['region'] != 'global' or r['portfolio'].get('report') != REPORT:
+                raise Error('无效的跨项目月报路由')
+            columns,rows,meta=collect(s,r,cloud_query)
+        else:
+            validate_sql(r['sql'],r['source'])
+            mapping=validate_identity(s.root,r)
+            validate_tables(r['sql'],r,mapping)
+            columns,rows,meta=(local_query if r['source']=='local' else cloud_query)(s,r)
         if len(rows)>MAX_ROWS or len(rows)>=1000000:raise Error('Result cap exceeded; narrow or partition query; no partial success')
         if not columns or any(len(row)!=len(columns) for row in rows):raise Error('Invalid result shape')
         p=s.local(r['path']+'/result.csv')
@@ -32,7 +38,10 @@ def main():
     except Error as e:receipt['error']=str(e)
     except Exception as e:
         # Provider errors can contain credentials, SQL data, URLs and hosts; expose class only.
-        receipt['error']='Connector failed ('+type(e).__name__+'); verify credentials, source route, network and SQL. Provider payload suppressed.'
+        if r['source']=='local':
+            receipt['error']='本地 DuckDB 执行失败（'+type(e).__name__+'）。请核对所选备份与 SQL。'
+        else:
+            receipt['error']='Connector failed ('+type(e).__name__+'); verify credentials, source route, network and SQL. Provider payload suppressed.'
     receipt['finished_at']=now()
     s.local(r['path']+'/receipt.json').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
 if __name__=='__main__':main()
