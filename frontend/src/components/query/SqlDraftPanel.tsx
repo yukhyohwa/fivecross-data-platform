@@ -8,7 +8,6 @@ export default function SqlDraftPanel(){
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  async function execute(){
-  if(!confirm('确认执行当前编辑器中的 SQL？'))return;
   setBusy(true);
   setError('');
   try{
@@ -30,7 +29,7 @@ export default function SqlDraftPanel(){
    <textarea id="sql-editor" aria-label="SQL 编辑器" value={sql} onChange={e=>set({sql:e.target.value})} spellCheck={false}/>
   </div>
   <div className="sql-actions">
-   <span className="muted">执行前需确认 · 最多 100,000 行 / 32 MiB / 180 秒</span>
+   <span className="muted">只读校验通过后直接执行 · 最多 100,000 行 / 32 MiB / 180 秒</span>
    <button id="execute-query" className="primary" onClick={execute} disabled={busy}>
     {busy?'提交中…':'执行 SQL'}<Icon name="arrowRight" size={16}/>
    </button>
