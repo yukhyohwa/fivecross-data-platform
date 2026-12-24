@@ -41,8 +41,15 @@ export default function QueryContextPanel(){
   else{const c=connections.find(x=>x.source===p.source&&x.region===p.region&&x.configured)||connections.find(x=>x.source===p.source&&x.region===p.region);project=c?.project||'';}
   s.set({source:p.source,region:p.region,project,asset_id:'',worksheet:''});
  };
- // SQL workbench defaults to Thinkingdata-Global until the user picks another platform.
- useEffect(()=>{if(s.mode==='sql'&&!s.source)selectPlatform('td-global')},[s.mode,connections]);
+ // SQL workbench defaults to Thinkingdata-Global. The first pass may run before
+ // /api/query-sources resolves, so refill the project once the list arrives.
+ useEffect(()=>{
+  if(s.mode!=='sql')return;
+  const key=platform||'td-global';
+  const p=PLATFORMS.find(x=>x.key===key);
+  if(!p||p.disabled)return;
+  if(!s.source||(!s.project&&p.source!=='local'))selectPlatform(key);
+ },[s.mode,connections,platform]);
  if(s.mode==='nl'&&s.portfolioProjects!==null)return <section className="panel context">
   <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
   <div className="inferred-context"><strong>数数海外 · 跨项目月报</strong><small>{s.portfolioProjects} 个数数项目</small></div>
