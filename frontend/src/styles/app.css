@@ -498,3 +498,7 @@ pre { overflow: auto; border: 1px solid var(--line); border-radius: 10px; paddin
   button { transition: none; }
   .chat-progress .status-dot { animation: none; }
 }
+
+/* Muted-but-selectable connection (e.g. Maxcomputer-Global pending enablement). */
+select option.option-muted { color: var(--muted); }
+select.select-muted { color: var(--muted); }

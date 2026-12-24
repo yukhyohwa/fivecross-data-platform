@@ -6,7 +6,7 @@ const PLATFORMS=[
  {key:'local',label:'Local-本地备份',source:'local',region:'local'},
  {key:'td-global',label:'Thinkingdata-Global',source:'thinkingdata',region:'global'},
  {key:'td-china',label:'Thinkingdata-China',source:'thinkingdata',region:'china'},
- {key:'mc-global',label:'Maxcomputer-Global',source:'odps',region:'global',disabled:true},
+ {key:'mc-global',label:'Maxcomputer-Global',source:'odps',region:'global',muted:true},
  {key:'mc-china',label:'Maxcomputer-China',source:'odps',region:'china'},
  {key:'holo-china',label:'Hologres-China',source:'hologres',region:'china'},
 ];
@@ -35,7 +35,7 @@ export default function QueryContextPanel(){
   }).catch(e=>{if(active)setSheets({id:workbookId,items:[],error:e.message})});
   return()=>{active=false};
  },[s.mode,workbookId]);
- const selectPlatform=(key:string)=>{const p=PLATFORMS.find(x=>x.key===key);if(!p||p.disabled)return;setPlatform(key);
+ const selectPlatform=(key:string)=>{const p=PLATFORMS.find(x=>x.key===key);if(!p)return;setPlatform(key);
   let project='';
   if(p.source==='local')project='backup';
   else{const c=connections.find(x=>x.source===p.source&&x.region===p.region&&x.configured)||connections.find(x=>x.source===p.source&&x.region===p.region);project=c?.project||'';}
@@ -47,7 +47,7 @@ export default function QueryContextPanel(){
   if(s.mode!=='sql')return;
   const key=platform||'td-global';
   const p=PLATFORMS.find(x=>x.key===key);
-  if(!p||p.disabled)return;
+  if(!p)return;
   if(!s.source||(!s.project&&p.source!=='local'))selectPlatform(key);
  },[s.mode,connections,platform]);
  if(s.mode==='nl'&&s.portfolioProjects!==null)return <section className="panel context">
@@ -64,7 +64,7 @@ export default function QueryContextPanel(){
  </section>;
  return <section className="panel context"><div className="section-title"><h2><Icon name="context"/>数据连接</h2><span>平台级连接</span></div>
   <div className="form-grid">
-   <label>数据连接<select aria-label="数据连接" value={platform} onChange={e=>selectPlatform(e.target.value)}><option value="">请选择数据连接</option>{PLATFORMS.map(p=><option key={p.key} value={p.key} disabled={p.disabled}>{p.label}</option>)}</select></label>
+   <label>数据连接<select aria-label="数据连接" className={platform==='mc-global'?'select-muted':undefined} value={platform} onChange={e=>selectPlatform(e.target.value)}><option value="">请选择数据连接</option>{PLATFORMS.map(p=><option key={p.key} value={p.key} className={p.muted?'option-muted':undefined}>{p.label}</option>)}</select></label>
    {platform==='local'&&<label>备份文件<select aria-label="备份文件" value={s.asset_id||''} onChange={e=>s.set({asset_id:e.target.value,worksheet:''})}><option value="">{assets.length?'请选择备份文件':'无可用备份文件'}</option>{assets.map(a=><option key={a.id} value={a.id}>{a.path}</option>)}</select></label>}
    {workbookId&&<label>Excel 工作表<select value={s.worksheet} disabled={!workbook?.items.length}
     onChange={e=>s.set({worksheet:e.target.value})}>
