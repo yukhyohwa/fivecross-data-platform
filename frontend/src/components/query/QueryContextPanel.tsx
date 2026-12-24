@@ -65,7 +65,7 @@ export default function QueryContextPanel(){
  return <section className="panel context"><div className="section-title"><h2><Icon name="context"/>数据连接</h2><span>平台级连接</span></div>
   <div className="form-grid">
    <label>数据连接<select aria-label="数据连接" className={platform==='mc-global'?'select-muted':undefined} value={platform} onChange={e=>selectPlatform(e.target.value)}><option value="">请选择数据连接</option>{PLATFORMS.map(p=><option key={p.key} value={p.key} className={p.muted?'option-muted':undefined}>{p.label}</option>)}</select></label>
-   {platform==='local'&&<label>备份文件<select aria-label="备份文件" value={s.asset_id||''} onChange={e=>s.set({asset_id:e.target.value,worksheet:''})}><option value="">{assets.length?'请选择备份文件':'无可用备份文件'}</option>{assets.map(a=><option key={a.id} value={a.id}>{a.path}</option>)}</select></label>}
+   {platform==='local'&&<label>备份文件<select aria-label="备份文件" value={s.asset_id||''} onChange={e=>s.set({asset_id:e.target.value,worksheet:''})}><option value="">{assets.length?'请选择备份文件':'无可用备份文件'}</option>{assets.map(a=><option key={a.id} value={a.id} title={a.path}>{a.name||a.path.split('/').pop()}</option>)}</select></label>}
    {workbookId&&<label>Excel 工作表<select value={s.worksheet} disabled={!workbook?.items.length}
     onChange={e=>s.set({worksheet:e.target.value})}>
     <option value="">{workbook?'请选择工作表':'正在读取工作表…'}</option>
