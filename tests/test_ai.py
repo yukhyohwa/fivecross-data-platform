@@ -151,6 +151,15 @@ class AITests(unittest.TestCase):
             self.assertEqual(fresh.public()['key_source'],'saved')
         self.a.settings(dict(base_url='https://example.com/v1',model='test'))
         self.assertEqual(protect(self.a.config()['key_protected'],True),key)
+
+    def test_review_model_can_be_saved_without_contacting_gateway(self):
+        with patch.object(self.a,'chat') as chat:
+            settings=self.a.settings(dict(base_url='https://example.com/v1',model='primary',review_model='reviewer',api_key='fixture-key'))
+            self.assertEqual(settings['review_model'],'reviewer')
+            with self.assertRaisesRegex(Error,'不同'):
+                self.a.settings(dict(model='primary',review_model='PRIMARY'))
+            self.assertEqual(self.a.settings({'review_model':''})['review_model'],'')
+            chat.assert_not_called()
     def test_env_key_does_not_make_connection_check_falsely_stale(self):
         with patch.dict('os.environ',{'AI_API_KEY':'fixture-environment-key'}),patch.object(self.a,'chat',return_value='OK'):
             result=self.a.test()

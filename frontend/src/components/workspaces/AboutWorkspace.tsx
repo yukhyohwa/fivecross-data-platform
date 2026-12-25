@@ -22,7 +22,8 @@ const features: {workspace: string; mode?: Mode; icon: IconName; title: string; 
 const sources = [
   ['数数中国', 'AE CLI · 中国环境', '按国内环境登记的游戏和项目执行。'],
   ['数数海外', 'AE CLI · 海外环境', '按海外环境登记的游戏、版本和项目执行。'],
-  ['阿里云', 'MaxCompute / Hologres', '使用相应环境中已经配置的连接和项目。'],
+  ['阿里云中国', 'MaxCompute / Hologres', '使用中国环境已配置的游戏库和项目。'],
+  ['阿里云海外', 'MaxCompute', '使用海外环境已配置的游戏库和项目。'],
   ['本地历史备份', 'DuckDB · CSV / Excel / Parquet / SQLite', '按选中文件或工作表的实际覆盖范围取数。'],
 ];
 

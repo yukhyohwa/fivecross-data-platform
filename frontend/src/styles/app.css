@@ -270,8 +270,9 @@ details > button { margin-top: 8px; }
 .settings-card { max-width: 760px; display: grid; gap: 15px; }
 .settings-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .settings-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.settings-form > label:first-child { grid-column: 1 / -1; }
-.model-field { display: grid; gap: 8px; min-width: 0; }
+.settings-form > label { grid-column: 1 / -1; }
+.model-field { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.model-field :is(input, select) { min-height: 38px; }
 .settings-card > p, .settings-card .toolbar { margin: 0; }
 .settings-message { background: var(--soft); border: 1px solid var(--accent-line); border-radius: 10px; padding: 11px; font-size: 13px; }
 .skills-card { margin-top: 14px; }

@@ -112,6 +112,12 @@ def build(store):
         if rel.as_posix()=='games/GAME_LOGIC_RULES.md':
             add('database',p,rel.as_posix(),kind='game-logic',knowledge_category='game_knowledge',game='__shared__')
         elif permitted(rel):add('database',p,rel.as_posix(),kind='game-logic',knowledge_category='game_knowledge',game=_game(rel))
+    for p in store.root.glob('knowledge/games/*/*/*.md'):
+        rel = p.relative_to(store.root)
+        game, version = rel.parts[2:4]
+        if game in allowed:
+            add('database', p, rel.as_posix(), kind='game-logic', knowledge_category='game_knowledge',
+                game=game, version=version)
     # Method docs from the generic knowledge source, sanitized before persistence.
     method_roots=[BASE/'fivecross-data-platform/knowledge/docs']
     for base in method_roots:
@@ -129,7 +135,8 @@ def build(store):
                 if text: add('methodology',p,str(p.relative_to(BASE)).replace('\\','/'),text,kind='business-method',knowledge_category='general_knowledge',game='__generic__',version='unversioned',architecture_agnostic=True,source_sha256=sha(_read(p)),reviewed=bool(reviewed))
     # Reference collections use an explicit document list and their own browse group.
     for collection in config.get('knowledge_collections', []):
-        base = store.root / (store.source(collection['source'])['root'] if collection.get('source') else collection['root'])
+        source = store.source(collection['source']) if collection.get('source') else {}
+        base = store.root / (source.get('root') or collection['root'])
         if not base.is_dir():
             continue
         for rel in collection['documents']:
@@ -138,7 +145,8 @@ def build(store):
             text = safe_bytes(base, rel).decode('utf-8')
             add('methodology', base / rel, Path(rel).as_posix(), text,
                 kind='reference-document', knowledge_category='general_knowledge',
-                game=collection['id'], version='unversioned', collection_label=collection['label'])
+                game=collection['id'], version='unversioned', collection_label=collection['label'],
+                related_projects=source.get('related_projects', []))
     for schedule in config.get('event_schedules', []):
         from .event_schedule import render
 
@@ -257,6 +265,8 @@ def projects(store):
         a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('event-schedule','database','methodology','cases','sql','tracking')}))
         if e.get('collection_label'):
             a['label'] = e['collection_label']
+        if e.get('related_projects'):
+            a['related_projects'] = e['related_projects']
         a['total']+=1
         category = e.get('knowledge_category')
         if category not in ('tracking','event-schedule'):
@@ -265,6 +275,32 @@ def projects(store):
     items=[agg[g] for g in sorted(agg,key=lambda g:(g.startswith('__'),g))]
     return dict(items=items,total=sum(a['total'] for a in items),
                 data_sources=[dict(id=key,label=label,total=counts[key]) for key,label in DATA_SOURCES.items()])
+
+
+def external_sources(store):
+    from .retrieval import PROJECT_ALIASES, project_of
+
+    entries = [entry for entry in load(store) if not entry.get('game', '__unknown__').startswith('__')]
+    games = sorted(set(PROJECT_ALIASES) | {entry['game'] for entry in entries}, key=len, reverse=True)
+    metadata = {source['id']: source for source in store.sources}
+    items = []
+    for source in store.health():
+        config = metadata[source['id']]
+        root = store.root / config['root']
+        projects = set(config.get('related_projects', [])) | set(config.get('games', {}).values())
+        if config.get('role') in ('sql-library', 'cases', 'event-schedule'):
+            projects.update(entry['game'] for entry in entries if Path(entry['source']).is_relative_to(root))
+        if config.get('role') == 'backup':
+            with store.db() as db:
+                rows = db.execute("SELECT path FROM assets WHERE source=? AND kind='data' AND path GLOB 'games/*/*'",
+                                  (source['id'],))
+                folders = {project_of(row[0]).lower() for row in rows}
+            for folder in folders:
+                game = next((game for game in games if folder == game or folder.startswith(game+'_')), None)
+                if game:
+                    projects.add(game)
+        items.append({**source, 'related_projects': sorted(projects)})
+    return dict(items=items, total=len(items))
 
 def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
     try:limit=max(1,min(200,int(limit)));offset=max(0,int(offset))

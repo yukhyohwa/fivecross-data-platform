@@ -127,6 +127,7 @@
       "label": "预测模型",
       "role": "forecast-models",
       "root": "C:/Users/5xgames/Desktop/github/fivecross-forecast-models",
+      "related_projects": ["jump_assemble"],
       "files": ["README.md", "docs/input-contracts.md", "data/README.md"]
     }
   ],

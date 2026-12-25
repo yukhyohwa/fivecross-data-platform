@@ -12,10 +12,11 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
+from .conversation import pending_clarification
 from .core import Error, now
 
 VIZ_TYPES = ('line', 'bar', 'pie', 'table')
-ROUTE_FIELDS = ('source', 'region', 'project', 'game', 'version', 'category', 'asset_id', 'sqlite_table')
+ROUTE_FIELDS = ('source', 'region', 'project', 'game', 'version', 'category', 'asset_id', 'sqlite_table', 'worksheet')
 
 
 def _next_daily(hour_minute, base=None):
@@ -88,8 +89,9 @@ class Dashboards:
             obj['portfolio'] = True
         if exec_run.get('comparison_results'):
             obj['comparison'] = True
-            obj['targets'] = [{key: target[key] for key in ('game','version','edition','source','asset_id','worksheet','sqlite_table')
-                               if target.get(key)} for target in exec_run.get('route',{}).get('targets',[])]
+            obj['targets'] = [{key: target[key] for key in ('game','version','edition','source','region','project','asset_id','worksheet','sqlite_table')
+                               if target.get(key) and (key != 'project' or target.get('inferred'))}
+                              for target in exec_run.get('route',{}).get('targets',[])]
         obj['next_run_at'] = _next_daily(obj['refresh']['time']) if obj['refresh']['mode'] == 'daily' else None
         return self.store.save('dashboard', obj)
 
@@ -105,7 +107,24 @@ class Dashboards:
                 raise Error('viz.x must be a result column')
             if not y or any(c not in columns for c in y):
                 raise Error('viz.y must be result columns')
-        return dict(type=viz['type'], x=x, y=y[:4])
+        out = dict(type=viz['type'], x=x, y=y[:4])
+        if viz['type'] in ('line', 'bar'):
+            group = self.store.text_field(viz, 'group', False)
+            if group:
+                if group not in columns or group == x or group in y:
+                    raise Error('分组字段必须是结果中未用于横轴或指标的列。')
+                out['group'] = group
+            label = self.store.text_field(viz, 'y_label', False)
+            if len(label) > 60:
+                raise Error('纵轴标题最多 60 字。')
+            if label:
+                out['y_label'] = label
+        if viz['type'] == 'table' and 'columns' in viz:
+            selected = viz['columns']
+            if not isinstance(selected, list) or not selected or any(c not in columns for c in selected):
+                raise Error('请选择结果中至少一个有效的显示字段。')
+            out['columns'] = [c for c in columns if c in selected]
+        return out
 
     def _refresh(self, refresh, default_strategy):
         if not isinstance(refresh, dict):
@@ -122,7 +141,39 @@ class Dashboards:
         return dict(mode=mode, time=tm, strategy=strategy)
 
     def get(self, wid):
-        return self.store.record(wid, 'dashboard')
+        with self.lock:
+            w = self.store.record(wid, 'dashboard')
+            if w.get('adjustment'):
+                self._finish_adjustment(w)
+            return w
+
+    def _finish_adjustment(self, w):
+        adjustment = w['adjustment']
+        if adjustment.get('state') == 'failed':
+            return
+        run = self.store.record(adjustment['run_id'], 'run')
+        state = run.get('state') or run.get('status')
+        if state in ('queued', 'running'):
+            return
+        if state == 'completed':
+            exec_run = self._exec_run(run)
+            if exec_run.get('state') == 'completed':
+                columns = self.queries.preview(exec_run['id'])['columns']
+                if w['viz']['type'] != 'table':
+                    try:
+                        self._viz(w['viz'], columns)
+                    except Error:
+                        w['viz'] = _default_viz(columns)
+                w.update(question=adjustment['question'], sql=exec_run.get('sql', ''),
+                         last_run_id=run['id'], last_status='completed', last_run_at=now())
+                w['refresh']['strategy'] = 'ai'
+                del w['adjustment']
+                w['updated_at'] = now()
+                self.store.save('dashboard', w)
+                return
+        adjustment.update(state='failed', error=pending_clarification(run) or run.get('error') or '新问题未取得结果。')
+        w['updated_at'] = now()
+        self.store.save('dashboard', w)
 
     def update(self, wid, d):
         with self.lock:
@@ -151,28 +202,47 @@ class Dashboards:
             return dict(ok=True, id=wid)
 
     def _busy(self, w):
-        if not w.get('last_run_id'):
+        adjustment = w.get('adjustment') or {}
+        run_id = (adjustment.get('run_id') if adjustment.get('state') == 'queued' else None) or w.get('last_run_id')
+        if not run_id:
             return False
         try:
-            r = self.store.record(w['last_run_id'], 'run')
+            r = self.store.record(run_id, 'run')
         except Error:
             return False
         return r.get('state') in ('queued', 'running') or r.get('status') in ('queued', 'running')
+
+    def _ask(self, w, question):
+        request = dict(mode='nl', question=question)
+        if w.get('comparison') or w.get('portfolio'):
+            if w.get('targets'):
+                request['targets'] = w['targets']
+        else:
+            request.update({k: v for k, v in w['route'].items() if v})
+        return self.ai.auto_query(request)['run_id']
+
+    def adjust(self, wid, d):
+        question = self.store.text_field(d, 'question')
+        with self.lock:
+            w = self.get(wid)
+            if not w.get('question'):
+                raise Error('仅从自然语言查询保存的报表可以调整问题。', 409)
+            if question == w['question']:
+                raise Error('请先修改查询问题。')
+            if self._busy(w):
+                raise Error('这份报表正在取数，请稍后再调整。', 409)
+            rid = self._ask(w, question)
+            w.update(adjustment=dict(question=question, run_id=rid, state='queued'), updated_at=now())
+            self.store.save('dashboard', w)
+            return dict(run_id=rid, status='queued')
 
     def refresh(self, wid):
         with self.lock:
             w = self.get(wid)
             if self._busy(w):
                 raise Error('A refresh is already running for this board card', 409)
-            if w.get('comparison') or w.get('portfolio'):
-                request = dict(mode='nl', question=w['question'])
-                if w.get('targets'):
-                    request['targets'] = w['targets']
-                started = self.ai.auto_query(request)
-                rid = started['run_id']
-            elif w['refresh']['strategy'] == 'ai' and w.get('question'):
-                started = self.ai.auto_query(dict(mode='nl', question=w['question'], **{k: v for k, v in w['route'].items() if v}))
-                rid = started['run_id']
+            if w.get('comparison') or w.get('portfolio') or (w['refresh']['strategy'] == 'ai' and w.get('question')):
+                rid = self._ask(w, w['question'])
             else:
                 run = self.queries.submit(dict(w['route'], sql=w['sql'], title=w['title'], execution_confirmed=True))
                 rid = run['id']
@@ -182,15 +252,16 @@ class Dashboards:
 
     def result(self, wid):
         w = self.get(wid)
+        info = dict(question=w['question'], refresh_strategy=w['refresh']['strategy'], adjustment=w.get('adjustment'))
         if not w.get('last_run_id'):
-            return dict(state='empty')
+            return dict(state='empty', **info)
         run = self.store.record(w['last_run_id'], 'run')
         exec_run = self._exec_run(run)
         state = exec_run.get('state')
         if state != 'completed':
-            return dict(state=state, error=exec_run.get('error') or run.get('error'), run_id=exec_run['id'])
+            return dict(state=state, error=exec_run.get('error') or pending_clarification(run), run_id=exec_run['id'], **info)
         out = self.queries.preview(exec_run['id'])
-        out.update(state='completed', run_id=exec_run['id'], finished_at=exec_run.get('finished_at'), title=w['title'], viz=w['viz'])
+        out.update(state='completed', run_id=exec_run['id'], finished_at=exec_run.get('finished_at'), title=w['title'], viz=w['viz'], **info)
         out['analysis'] = exec_run.get('analysis') or run.get('analysis')
         out['analysis_pending'] = run['id'] != exec_run['id'] and (run.get('state') or run.get('status')) in ('queued','running')
         return out

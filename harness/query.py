@@ -20,6 +20,11 @@ MAX_BYTES = 32 * 1024 * 1024
 TIMEOUT = 180
 BACKUP_SUFFIXES=('.csv','.csv.gz','.tsv','.parquet','.sqlite','.sqlite3','.db','.xlsx')
 FUNCTIONS = set('COUNT SUM AVG MIN MAX COUNT_IF EXISTS COALESCE NULLIF CAST TRY_CAST ROUND ABS FLOOR CEIL CEILING LOWER UPPER LENGTH CHAR_LENGTH TRIM LTRIM RTRIM SUBSTRING CONCAT CONCAT_WS REPLACE SPLIT_PART DATE DATE_TRUNC DATE_ADD DATE_SUB DATEDIFF DATE_DIFF EXTRACT STRFTIME STRPTIME TRY_STRPTIME ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE IF CASE IFNULL ISNULL ARRAY_AGG ARRAY_LENGTH CARDINALITY APPROX_DISTINCT STDDEV STDDEV_SAMP VARIANCE POWER SQRT MOD GREATEST LEAST CURRENT_DATE CURRENT_TIMESTAMP CURRENT_TIMEZONE TIMESTAMP_TO_STR TIME_TO_STR'.split())
+COMPARISON_ALIASES = {
+    'avg_daily_dau': 'avg_dau', 'daily_avg_dau': 'avg_dau',
+    'avg_daily_nuu': 'avg_nuu', 'daily_avg_nuu': 'avg_nuu',
+    **{f'{currency}_revenue': f'revenue_{currency}' for currency in ('usd', 'cny', 'jpy', 'krw', 'twd')},
+}
 
 def _calendar_date(node):
     from sqlglot import exp
@@ -83,7 +88,7 @@ def validate_sql(sql, source, *, repair_local_dates=False):
             name=node.name.upper() if isinstance(node,exp.Anonymous) else node.sql_name().upper()
             if name in {'AND','OR','NOT','IN','LIKE','IS','BETWEEN','CASE','WHEN','ELSE'}:continue
             if name not in FUNCTIONS and not (source == 'thinkingdata'
-                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY'}):
+                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY', 'IS_FINITE'}):
                 raise Error('Function is not in the read-only allowlist: '+name)
     ctes={x.alias_or_name.lower() for x in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
@@ -247,6 +252,7 @@ class Queries:
         headers = ['游戏', '地区／版本', '数据源', '执行项目', '状态']
         columns = []
         sources = []
+        schemas = set()
         for child in results:
             if child.get('query_run_id') and child['status'] == 'completed':
                 executed, path = self.result(child['query_run_id'])
@@ -254,8 +260,12 @@ class Queries:
                     fieldnames = next(csv.reader(stream))
                 if len(set(fieldnames)) != len(fieldnames):
                     raise Error('子查询返回重复列名，请在子查询结果中查看各列')
-                columns.extend(field for field in fieldnames if field not in columns)
-                sources.append(path)
+                names = [COMPARISON_ALIASES.get(field.lower(), field) for field in fieldnames]
+                if len(set(names)) != len(names):
+                    names = fieldnames
+                schemas.add(frozenset(names))
+                columns.extend(field for field in names if field not in columns)
+                sources.append((path, dict(zip(fieldnames, names))))
             else:
                 sources.append(None)
         output_columns = headers + [f'结果 · {column}' if column in headers else column for column in columns]
@@ -265,17 +275,19 @@ class Queries:
         writer = csv.writer(buffer)
         writer.writerow(output_columns)
         count = 0
-        for child, path in zip(results, sources):
+        for child, source in zip(results, sources):
             route = child['route']
             prefix = [route.get(key, '') for key in ('game','version','source','project')]
             if route.get('edition'):
                 prefix[1] = f"{prefix[1]} / {route['edition'].upper()}"
-            if path:
+            if source:
+                path, aliases = source
                 with path.open(encoding='utf-8-sig', newline='') as stream:
                     found = False
                     for row in csv.DictReader(stream):
                         found = True
-                        writer.writerow([*prefix, '已取得', *(row.get(field, '') for field in columns)])
+                        values = {label: row.get(field, '') for field, label in aliases.items()}
+                        writer.writerow([*prefix, '已取得', *(values.get(field, '') for field in columns)])
                         count += 1
                         if count > MAX_ROWS or buffer.tell() > MAX_BYTES:
                             raise Error('跨游戏结果超过导出上限，请直接查看各子查询结果')
@@ -289,7 +301,8 @@ class Queries:
             raise Error('跨游戏结果超过导出上限，请直接查看各子查询结果')
         self.store.local(run['path']+'/result.csv').write_bytes(raw)
         return dict(row_count=count, columns=output_columns, sha256=hashlib.sha256(raw).hexdigest(),
-                    bytes=len(raw), finished_at=now(), validation=None, project='跨游戏')
+                    bytes=len(raw), finished_at=now(), validation=None, project='跨游戏',
+                    comparison_schema_mismatch=len(schemas)>1)
     def validate(self,rid,d):
         with self.lock:
             r,p=self.result(rid)

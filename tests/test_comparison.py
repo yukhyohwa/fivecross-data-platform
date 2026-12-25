@@ -58,6 +58,72 @@ class ComparisonTests(TestCase):
         validate_sql('SELECT ANY_VALUE("#account_id") FROM ta.v_event_12', 'thinkingdata')
         with self.assertRaisesRegex(Error, 'ANY_VALUE'):
             validate_sql('SELECT ANY_VALUE(account_id) FROM daily_users', 'odps')
+        validate_sql('SELECT IS_FINITE(amount) FROM ta.v_event_10', 'thinkingdata')
+
+    def test_comparison_aligns_equivalent_names_without_merging_currencies_or_grains(self):
+        queries = Queries(self.store)
+        children = []
+        for index, raw in enumerate((
+            b'avg_daily_dau,usd_revenue\n100,200\n',
+            b'avg_dau,revenue_cny\n300,400\n',
+            b'dau,revenue_usd\n500,600\n',
+        )):
+            rid = str(index)
+            path = self.store.local('workspace/'+rid)
+            path.mkdir(parents=True)
+            (path/'result.csv').write_bytes(raw)
+            self.store.save('run', dict(id=rid, path='workspace/'+rid, state='completed',
+                                        sha256=hashlib.sha256(raw).hexdigest()))
+            children.append(dict(query_run_id=rid,status='completed',route={'project':rid}))
+        target = self.store.local('workspace/combined')
+        target.mkdir()
+        report = queries.combine_comparison({'path':'workspace/combined'},children)
+        self.assertTrue(report['comparison_schema_mismatch'])
+        self.assertEqual(report['columns'][5:], ['avg_dau','revenue_usd','revenue_cny','dau'])
+        self.assertIn(',300,,400,', (target/'result.csv').read_text(encoding='utf-8-sig'))
+
+    def test_reviews_check_grain_coverage_and_currency_before_any_optional_model_call(self):
+        queries = Queries(self.store)
+        ai = AI(self.store,queries)
+        children=[]
+        for rid,version,raw in (
+            ('daily','tw',b'stat_date,revenue_usd,dau\n2026-12-01,20,400\n2026-12-02,18,425\n'),
+            ('monthly','kr',b'avg_dau,revenue_cny_total,days_with_data\n400,100,2\n'),
+        ):
+            path = self.store.local('workspace/'+rid)
+            path.mkdir(parents=True)
+            (path/'result.csv').write_bytes(raw)
+            self.store.save('run',dict(id=rid,path='workspace/'+rid,state='completed',
+                                       sha256=hashlib.sha256(raw).hexdigest(),sql='SELECT 42',
+                                       ai={'revisions':[{'model':'original-primary'}]}))
+            children.append(dict(query_run_id=rid,status='completed',
+                                 route=dict(game='crayon_shinchan',version=version,project='fixture')))
+        self.store.local('workspace/report').mkdir()
+        self.store.save('run',dict(id='report',path='workspace/report',state='completed',comparison_results=children,
+                                   created_at='2026-12-25T10:00:00Z',question='12月收入 日均DAU'))
+        with (
+            patch.object(ai,'config',return_value={'model':'primary','review_model':'reviewer'}),
+            patch.object(ai,'chat',return_value='{"summary":"需要核对粒度和覆盖范围。","findings":["部分项目只有两天。"]}') as chat,
+        ):
+            rules=ai.review_comparison('report')
+            chat.assert_not_called()
+            self.assertEqual(rules['checks']['window'], ['2026-12-01','2026-12-24'])
+            self.assertEqual({check['code'] for check in rules['checks']['issues']}, {'grain','coverage','columns','currency'})
+            reviewed=ai.review_comparison('report',use_model=True)
+            self.assertEqual(reviewed['review']['model'],'reviewer')
+            self.assertEqual(chat.call_args.args[1]['model'],'reviewer')
+            self.assertNotIn('425',chat.call_args.args[0][1]['content'])
+            chat.side_effect=Error('AI 模型余额不足',402)
+            unavailable=ai.review_comparison('report',use_model=True)
+            self.assertEqual(unavailable['review']['state'],'unavailable')
+            self.assertEqual(unavailable['checks'],rules['checks'])
+        with (
+            patch.object(ai,'config',return_value={'model':'current','review_model':'original-primary'}),
+            patch.object(ai,'chat') as chat,
+        ):
+            with self.assertRaisesRegex(Error,'相同'):
+                ai.review_comparison('report',use_model=True)
+            chat.assert_not_called()
 
     def test_continue_resolves_targets_from_a_previous_zero_result_run(self):
         self.store.save('run', dict(

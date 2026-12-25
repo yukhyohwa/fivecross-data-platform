@@ -2,9 +2,10 @@ import {useCallback, useEffect, useState} from 'react';
 import {api} from '../../services/api';
 import Icon from '../layout/Icon';
 import {ResultAnalysis} from '../query/ResultPanel';
-import Chart from './Chart';
+import ComparisonReview from '../query/ComparisonReview';
+import Chart, {visibleColumns, type BoardViz} from './Chart';
 
-export type Widget = {id: string; title: string; question: string; portfolio?: boolean; comparison?: boolean; viz: {type: string; x: string; y: string[]}; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
+export type Widget = {id: string; title: string; question: string; portfolio?: boolean; comparison?: boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
 const VIZ_LABEL: Record<string, string> = {line: '折线', bar: '柱状', pie: '饼图', table: '表格'};
 
 export default function Dashboard() {
@@ -27,10 +28,11 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState(false);
+  const [draftQuestion, setDraftQuestion] = useState<string|null>(null);
   const [analysisRun, setAnalysisRun] = useState<string|null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<{id:string;message:string}|null>(null);
-  const [form, setForm] = useState({title: w.title, type: w.viz.type, x: w.viz.x, y: w.viz.y, mode: w.refresh.mode, time: w.refresh.time, strategy: w.refresh.strategy});
+  const [form, setForm] = useState({title:w.title,viz:w.viz,mode:w.refresh.mode,time:w.refresh.time,strategy:w.refresh.strategy});
   useEffect(() => {
     let active = true; let timer: ReturnType<typeof setTimeout>;
     setResult(null);
@@ -39,12 +41,18 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
         const r = await api.get(`dashboards/${w.id}/result`);
         if (!active) return;
         setResult(r); setError('');
-        if (r.analysis_pending || ['queued', 'running'].includes(r.state)) timer = setTimeout(loop, 2500);
+        if (r.analysis_pending || r.adjustment?.state==='queued' || ['queued', 'running'].includes(r.state)) timer = setTimeout(loop, 2500);
       } catch (e: any) {if (active) setError(e.message)}
     };
     loop();
     return () => {active = false; clearTimeout(timer)};
   }, [w.id, w.last_run_id, tick]);
+  const question = result?.question ?? w.question;
+  const viz: BoardViz = result?.viz || w.viz;
+  const columns: string[] = result?.columns || [];
+  const strategy = result?.refresh_strategy ?? w.refresh.strategy;
+  const adjusting = result?.adjustment?.state==='queued';
+  const refreshing = ['queued', 'running'].includes(result?.state);
   const analysisVisible = result?.state==='completed' && result.run_id===analysisRun;
   const analyze = async () => {
     const id=result?.run_id;
@@ -52,62 +60,124 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
     if(result.analysis){setAnalysisRun(analysisVisible?null:id);return}
     setAnalyzing(true);setAnalysisError(null);setAnalysisRun(id);
     try{
-      const analysis=await api.post(`runs/${id}/analyze`,{question:w.question||w.title});
+      const analysis=await api.post(`runs/${id}/analyze`,{question:question||w.title});
       setResult((current:any)=>current?.run_id===id?{...current,analysis}:current);
     }catch(e:any){
       setAnalysisError({id,message:e.message});
     }finally{setAnalyzing(false)}
   };
   const refresh = async () => {setBusy(true); try {await api.post(`dashboards/${w.id}/refresh`, {}); setTick(t => t + 1)} catch (e: any) {setError(e.message)} finally {setBusy(false)}};
+  const adjust = async () => {
+    const revised = draftQuestion?.trim();
+    if (!revised || revised===question || busy || adjusting || refreshing) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.post(`dashboards/${w.id}/adjust`, {question:revised});
+      setDraftQuestion(null);
+      setTick(t => t + 1);
+    } catch (e: any) {setError(e.message)} finally {setBusy(false)}
+  };
+  const toggleSettings = () => {
+    setForm({title:w.title,viz:{...viz,columns:visibleColumns(viz,columns)},mode:w.refresh.mode,time:w.refresh.time,strategy});
+    setDraftQuestion(null);
+    setOpen(o => !o);
+  };
+  const changeViz = (changes: Partial<BoardViz>) => setForm(f => ({...f,viz:{...f.viz,...changes}}));
+  const selectType = (type: string) => {
+    const x = columns.includes(form.viz.x) ? form.viz.x : columns[0] || '';
+    const metrics = form.viz.y.filter(c => c!==x && c!==form.viz.group && columns.includes(c));
+    changeViz({type,x,y:type==='pie'?metrics.slice(0,1):metrics});
+  };
+  const draftViz = form.viz;
+  const isTable = draftViz.type==='table';
+  const isPie = draftViz.type==='pie';
+  const selectedFields = draftViz.columns ?? columns;
+  const canSave = isTable ? (!columns.length || selectedFields.length>0)
+    : columns.includes(draftViz.x)&&draftViz.y.length>0&&draftViz.y.every(c=>columns.includes(c));
   const save = async () => {
     setBusy(true);
     try {
-      await api.post(`dashboards/${w.id}/update`, {title: form.title, viz: {type: form.type, x: form.x, y: form.y}, refresh: {mode: form.mode, time: form.time, strategy: form.strategy}});
-      setOpen(false); onChanged(); setTick(t => t + 1);
+      const next: BoardViz = {type:draftViz.type,x:isTable?'':draftViz.x,y:isTable?[]:draftViz.y};
+      if (isTable && selectedFields.length && selectedFields.length!==columns.length) next.columns = selectedFields;
+      if (!isTable && !isPie) {
+        next.group = draftViz.group;
+        next.y_label = draftViz.y_label;
+      }
+      const widget = await api.post(`dashboards/${w.id}/update`, {title:form.title,viz:next,refresh:{mode:form.mode,time:form.time,strategy:form.strategy}});
+      setResult((previous:any) => previous ? {...previous,viz:widget.viz,refresh_strategy:widget.refresh.strategy} : previous);
+      setOpen(false); onChanged();
     } catch (e: any) {setError(e.message)} finally {setBusy(false)}
   };
   const remove = async () => {if (!confirm(`移除报表「${w.title}」？`)) return; await api.post(`dashboards/${w.id}/delete`, {}); onChanged();};
-  const columns: string[] = result?.columns || [];
-  const toggleY = (c: string) => setForm(f => ({...f, y: f.y.includes(c) ? f.y.filter(x => x !== c) : [...f.y, c].slice(0, 4)}));
+  const toggleMetric = (c: string) => changeViz({y:draftViz.y.includes(c)?draftViz.y.filter(x=>x!==c):[...draftViz.y,c]});
   return <article className="panel board-card">
     <div className="board-head">
       <b>{w.title}</b>
-      <span className="badge">{VIZ_LABEL[w.viz.type] || w.viz.type}</span>
+      <span className="badge">{VIZ_LABEL[viz.type] || viz.type}</span>
       <span className="board-actions">
-        <button onClick={refresh} disabled={busy} aria-label={`刷新 ${w.title}`}><Icon name="sync" size={14}/>{busy ? '刷新中' : '刷新'}</button>
-        <button onClick={() => setOpen(o => !o)} aria-label={`设置 ${w.title}`}>设置</button>
+        <button onClick={refresh} disabled={busy||adjusting||refreshing} aria-label={`刷新 ${w.title}`}><Icon name="sync" size={14}/>{refreshing ? '刷新中' : '刷新'}</button>
+        <button onClick={toggleSettings} disabled={!result||busy||adjusting||refreshing} aria-label={`设置 ${w.title}`} aria-expanded={open}>设置</button>
         <button onClick={remove} aria-label={`删除 ${w.title}`}>删除</button>
       </span>
     </div>
     <p className="board-meta">
       {w.refresh.mode === 'daily' ? `每天 ${w.refresh.time} 自动刷新` : '手动刷新'}
-      {' · '}{w.portfolio || w.comparison ? '按问题重新查询' : w.refresh.strategy === 'ai' ? '重问模型（窗口随当天滚动）' : '重跑已保存 SQL'}
+      {' · '}{w.portfolio || w.comparison || strategy === 'ai' ? '按问题重新查询' : '重跑已保存 SQL'}
       {result?.finished_at && <> · 更新于 {String(result.finished_at).slice(0, 16).replace('T', ' ')}</>}
     </p>
     {error && <p role="alert">{error}</p>}
+    {adjusting && <p role="status" className="board-meta">正在按新问题取数，当前报表仍可查看。</p>}
+    {result?.adjustment?.state==='failed' && <p role="alert">调整失败。{result.adjustment.error}</p>}
     {result?.state === 'completed'
       ? <>
-        <Chart viz={result.viz || w.viz} columns={columns} rows={result.rows || []}/>
-        <div className="toolbar">
-          <button type="button" onClick={analyze} disabled={busy||analyzing||result.analysis_pending||!result.total} aria-expanded={!!(analysisVisible&&result.analysis)}>
-            <Icon name="spark" size={15}/>{analyzing||result.analysis_pending?'解读中…':analysisVisible&&result.analysis?'收起分析解读':'分析解读'}
-          </button>
-        </div>
-        {analysisVisible&&result.analysis&&<ResultAnalysis analysis={result.analysis}/>}
-        {analysisVisible&&analysisError?.id===result.run_id&&!result.analysis&&<p role="alert">{analysisError?.message}</p>}
+        <Chart viz={viz} columns={columns} rows={result.rows || []}/>
       </>
-      : <p className="muted board-state">{result?.state === 'failed' ? `失败：${result.error || '未知错误'}` : result ? '刷新中…' : '加载中…'}</p>}
+      : <p className="muted board-state">{result && !refreshing ? result.error || '暂无结果' : result ? '刷新中…' : '加载中…'}</p>}
+    <div className="toolbar">
+      {result?.state==='completed'&&<button type="button" onClick={analyze} disabled={analyzing||result.analysis_pending||!result.total} aria-expanded={!!(analysisVisible&&result.analysis)}>
+        <Icon name="spark" size={15}/>{analyzing||result.analysis_pending?'解读中…':analysisVisible&&result.analysis?'收起分析解读':'分析解读'}
+      </button>}
+      {question&&<button type="button" disabled={!result||busy||adjusting||refreshing} aria-expanded={draftQuestion!==null}
+        onClick={() => {setOpen(false);setDraftQuestion(current => current===null ? result?.adjustment?.question || question : null)}}>调整查询</button>}
+    </div>
+    {analysisVisible&&result.analysis&&<ResultAnalysis analysis={result.analysis}/>}
+    {analysisVisible&&analysisError?.id===result.run_id&&!result.analysis&&<p role="alert">{analysisError?.message}</p>}
+    {w.comparison&&result?.state==='completed'&&<ComparisonReview key={result.run_id} id={result.run_id}/>}
+    {draftQuestion!==null&&<form className="board-settings" onSubmit={e => {e.preventDefault();void adjust()}}>
+      <label>查询问题<textarea rows={4} maxLength={16000} value={draftQuestion} onChange={e => setDraftQuestion(e.target.value)} disabled={busy}/></label>
+      <p className="board-meta">可修改月份或指标，沿用当前数据范围。取数成功后更新这张看板及后续刷新使用的问题。</p>
+      <div className="toolbar"><button className="primary" disabled={busy||adjusting||refreshing||!draftQuestion.trim()||draftQuestion.trim()===question}>重新取数</button><button type="button" onClick={() => setDraftQuestion(null)} disabled={busy}>取消</button></div>
+    </form>}
     {open && <div className="board-settings">
       <label>标题<input value={form.title} onChange={e => setForm(f => ({...f, title: e.target.value}))}/></label>
-      <label>可视化<select value={form.type} onChange={e => setForm(f => ({...f, type: e.target.value}))}>{Object.entries(VIZ_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      {form.type !== 'table' && <>
-        <label>横轴 / 分类<select value={form.x} onChange={e => setForm(f => ({...f, x: e.target.value}))}>{columns.map(c => <option key={c}>{c}</option>)}</select></label>
-        <fieldset className="board-y"><legend>数值列（最多 4）</legend>{columns.filter(c => c !== form.x).map(c => <label key={c}><input type="checkbox" checked={form.y.includes(c)} onChange={() => toggleY(c)}/>{c}</label>)}</fieldset>
+      <label>可视化<select value={draftViz.type} onChange={e => selectType(e.target.value)}>{Object.entries(VIZ_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+      {isTable ? columns.length>0&&<fieldset className="board-y">
+        <legend>显示字段</legend>
+        {columns.map(c => <label key={c}><input type="checkbox" checked={selectedFields.includes(c)}
+          onChange={() => changeViz({columns:selectedFields.includes(c)?selectedFields.filter(field=>field!==c):[...selectedFields,c]})}/>{c}</label>)}
+        <button type="button" onClick={() => changeViz({columns})}>全选</button>
+      </fieldset> : <>
+        <label>{isPie?'分类':'横轴'}<select value={draftViz.x} onChange={e => {
+          const x=e.target.value;
+          changeViz({x,y:draftViz.y.filter(c=>c!==x),group:draftViz.group===x?'':draftViz.group});
+        }}><option value="">选择字段</option>{columns.map(c => <option key={c}>{c}</option>)}</select></label>
+        {isPie ? <label>指标<select value={draftViz.y[0]||''} onChange={e=>changeViz({y:e.target.value?[e.target.value]:[]})}>
+          <option value="">选择字段</option>{columns.filter(c=>c!==draftViz.x).map(c=><option key={c}>{c}</option>)}
+        </select></label> : <>
+          <label>纵轴标题<input value={draftViz.y_label||''} maxLength={60} placeholder={draftViz.y.length===1?draftViz.y[0]:'指标值'} onChange={e=>changeViz({y_label:e.target.value})}/></label>
+          <fieldset className="board-y"><legend>指标（最多 4 个）</legend>{columns.filter(c=>c!==draftViz.x&&c!==draftViz.group).map(c=>
+            <label key={c}><input type="checkbox" checked={draftViz.y.includes(c)} disabled={!draftViz.y.includes(c)&&draftViz.y.length>=4}
+              onChange={()=>toggleMetric(c)}/>{c}</label>)}</fieldset>
+          <label>分组<select value={draftViz.group||''} onChange={e=>changeViz({group:e.target.value})}><option value="">不分组</option>
+            {columns.filter(c=>c!==draftViz.x&&!draftViz.y.includes(c)).map(c=><option key={c}>{c}</option>)}
+          </select></label>
+        </>}
       </>}
       <label>刷新方式<select value={form.mode} onChange={e => setForm(f => ({...f, mode: e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>
       {form.mode === 'daily' && <label>每天几点<input type="time" value={form.time} onChange={e => setForm(f => ({...f, time: e.target.value}))}/></label>}
       {!w.portfolio && !w.comparison && <label>刷新逻辑<select value={form.strategy} onChange={e => setForm(f => ({...f, strategy: e.target.value}))}><option value="sql">重跑已保存 SQL（不耗模型）</option><option value="ai">重问模型（日期窗口滚动）</option></select></label>}
-      <div className="toolbar"><button className="primary" onClick={save} disabled={busy}>保存设置</button><button onClick={() => setOpen(false)}>取消</button></div>
+      <div className="toolbar"><button className="primary" onClick={save} disabled={busy||adjusting||refreshing||!canSave}>保存设置</button><button onClick={() => setOpen(false)}>取消</button></div>
     </div>}
   </article>;
 }

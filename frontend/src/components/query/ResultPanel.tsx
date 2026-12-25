@@ -4,6 +4,7 @@ import {api} from '../../services/api';
 import type {AnyRecord} from '../../services/api';
 import Icon from '../layout/Icon';
 import {ExtractionForm} from '../workspaces/RecordsWorkspace';
+import ComparisonReview from './ComparisonReview';
 export default function ResultPanel(){
  const selectedRun=useStore(s=>s.selectedRun);
  return <section className="panel result-panel">
@@ -48,6 +49,8 @@ export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}
   {extract&&(extract==='sql'||!interpretation)&&<ExtractionForm key={extract} runId={sourceRunId} kind={extract} close={()=>setExtract(null)}/>}
   {saveOpen&&<div className="board-settings"><label>报表名称<input value={saveForm.title} onChange={e=>setSaveForm(f=>({...f,title:e.target.value}))} placeholder={run?.title||'订阅看板'}/></label><label>刷新方式<select value={saveForm.mode} onChange={e=>setSaveForm(f=>({...f,mode:e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>{saveForm.mode==='daily'&&<label>每天几点<input type="time" value={saveForm.time} onChange={e=>setSaveForm(f=>({...f,time:e.target.value}))}/></label>}<label>刷新逻辑<select value={saveForm.strategy} onChange={e=>setSaveForm(f=>({...f,strategy:e.target.value}))}><option value="ai">重问模型（日期窗口滚动）</option><option value="sql">重跑已保存 SQL（不耗模型）</option></select></label><div className="toolbar"><button className="primary" onClick={saveToBoard}>保存</button><button onClick={()=>setSaveOpen(false)}>取消</button></div></div>}
   {run?.error&&<p role="alert">{run.error}</p>}
+  {run?.comparison_schema_mismatch&&<p className="muted">部分目标返回的字段不同。对比前请核对各目标的统计窗口、粒度和币种。</p>}
+  {hasResult&&run.comparison_results&&<ComparisonReview key={id} id={id} checks={run.comparison_checks} review={run.model_review}/>}
   {run?.comparison_results&&<details className="muted" open={failedComparison||undefined}><summary>各目标取数情况</summary>
    <ul>{run.comparison_results.map((item:AnyRecord,index:number)=><li key={item.run_id||index}>
     {item.route.game} / {item.route.version}{item.route.edition?` / ${item.route.edition.toUpperCase()}`:''} · {item.route.source}{item.route.project?` · 项目 ${item.route.project}`:''} · {item.message||(item.status==='completed'?'已取得':item.status)}

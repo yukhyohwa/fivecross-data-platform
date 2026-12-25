@@ -2,6 +2,7 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {api} from '../../services/api';
 import {useStore} from '../../stores/useStore';
 import Icon from '../layout/Icon';
+import {projectNameOf as nameOf} from '../../services/projectNames';
 const methodLayer='reviewed-method';
 const trackingLayer='tracking';
 const scheduleLayer='event-schedule';
@@ -9,10 +10,6 @@ const labels:Record<string,string>={database:'游戏知识库',methodology:'泛�
 const isTracking=(asset:any)=>asset.kind==='tracking-document'||asset.knowledge_category===trackingLayer;
 const labelOf=(asset:any)=>labels[isTracking(asset)?trackingLayer:[methodLayer,scheduleLayer].includes(asset.kind)?asset.kind:asset.layer]||'资料';
 type SourceCategory={id:string;label:string;total:number};
-const gameNames:Record<string,string>={captain_tsubasa:'足球小将',crayon_shinchan:'蜡笔小新',jump_assemble:'漫画群星大集结',kurokos_basketball:'黑子的篮球',new_three_kingdoms:'新三国',saint_seiya2:'圣斗士星矢2',saint_seiya3:'圣斗士星矢3',slam_dunk:'灌篮高手',street_rivals:'街头篮球',__shared__:'跨游戏规则',__generic__:'通用方法论',
-  __tracking_validation__:'埋点检验',kochikame:'乌龙派出所',bleach:'死神SOUL',
-};
-const nameOf=(g:string)=>gameNames[g]||g;
 const illustratedGames = new Set([
   'bleach', 'captain_tsubasa', 'crayon_shinchan', 'jump_assemble', 'kochikame', 'kurokos_basketball',
   'new_three_kingdoms', 'saint_seiya2', 'saint_seiya3', 'slam_dunk', 'street_rivals',
@@ -113,6 +110,7 @@ export default function AssetCatalog(){
   })}</div>;
   const games=matching.filter(p=>!p.game.startsWith('__'));
   const shared=matching.filter(p=>p.game.startsWith('__'));
+  const relatedProjects: string[] = projects.find(p=>p.game===game)?.related_projects || [];
   if(!game&&!engine&&!allMethods)return <section className="catalog">
     <div className="section-title"><h1>知识库</h1><span>{projects.reduce((n,p)=>n+p.total,0)} 项资料</span></div>
     <div className="toolbar catalog-shortcuts">
@@ -141,6 +139,8 @@ export default function AssetCatalog(){
   </section>;
   return <section className="catalog">
     <div className="section-title">{game?<Avatar g={game}/>:engine&&<SourceAvatar source={engine}/>}<h1>{allMethods?labels[methodLayer]:game?projectName(projects.find(p=>p.game===game)||{game}):sources.find(s=>s.id===engine)?.label}</h1><span>{data.total} 项资料</span><button onClick={back}>← 知识库</button></div>
+    {relatedProjects.length>0&&<div className="toolbar"><b>涉及项目</b>{relatedProjects.map(project=>
+      <button key={project} onClick={()=>openCategory(project)}>{nameOf(project)}</button>)}</div>}
     <div className="toolbar catalog-toolbar">
       <input aria-label="搜索资料" value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')load(0)}} placeholder="搜索路径、业务口径或方法论"/>
       {!allMethods&&<select aria-label="资料分类" value={layer} onChange={e=>{setLayer(e.target.value);load(0,game,e.target.value)}}><option value="">全部分类</option>{Object.entries(labels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}

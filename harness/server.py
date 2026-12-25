@@ -76,7 +76,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition','attachment; filename="'+r['id']+'.csv"');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
                 else:raise Error('Route not found',404)
             elif path=='/api/stats':out=s.stats()
-            elif path=='/api/sources':out=dict(items=s.health(),total=len(s.sources))
+            elif path=='/api/sources':
+                from .knowledge import external_sources
+                out=external_sources(s)
             elif path=='/api/assets':
                 params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','source','kind','limit','offset'}};out=s.assets(**params)
             elif path.startswith('/api/assets/') and len(path.split('/'))==5 and path.endswith('/worksheets'):
@@ -132,10 +134,12 @@ class Handler(BaseHTTPRequestHandler):
             elif parts in (['api','ai','ask'],['api','ai','auto-query']):out=self.server.ai.auto_query(d);status=202
             elif parts==['api','dashboards']:out=self.server.dashboards.create(d);status=201
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='refresh':out=self.server.dashboards.refresh(parts[2])
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='adjust':out=self.server.dashboards.adjust(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='update':out=self.server.dashboards.update(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='delete':out=self.server.dashboards.delete(parts[2])
             elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='analyze':out=self.server.ai.analyze(parts[2],d.get('question',''))
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='review':out=self.server.ai.review_comparison(parts[2],d.get('use_model') is True)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='validate':out=self.server.queries.validate(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='promote':out=self.server.queries.promote(parts[2],d);status=201
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='extract':
