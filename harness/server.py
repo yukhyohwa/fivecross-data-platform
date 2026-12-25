@@ -1,7 +1,7 @@
 """Loopback-only HTTP API. No arbitrary file serving or execution."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, quote
 from .core import Store, Error
 from .query import Queries
 
@@ -32,10 +32,22 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/ai/retrieval':out=self.server.ai.retrieval.status()
             elif path=='/api/knowledge':
                 from .knowledge import browse
-                params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','layer','game','limit','offset'}};out=browse(s,**params)
+                params={k:v[-1] for k,v in parse_qs(url.query).items() if k in {'q','layer','game','limit','offset','engine'}};out=browse(s,**params)
             elif path=='/api/knowledge/projects':
                 from .knowledge import projects as knowledge_projects
                 out=knowledge_projects(s)
+            elif path.startswith('/api/knowledge/') and len(path.split('/'))==5 and path.endswith('/download'):
+                from .knowledge import download_workbook
+                name, data = download_workbook(s, path.split('/')[3])
+                self.send_response(200)
+                self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+quote(name, safe=''))
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
             elif path.startswith('/api/knowledge/') and len(path.split('/'))==4:
                 from .knowledge import detail
                 out=detail(s,path.split('/')[-1])
@@ -56,6 +68,9 @@ class Handler(BaseHTTPRequestHandler):
                 parts=path.strip('/').split('/');q=self.server.queries
                 if len(parts)==3:out=q.get(parts[2])
                 elif len(parts)==4 and parts[3]=='result':out=q.preview(parts[2])
+                elif len(parts)==4 and parts[3]=='extract':
+                    from .curation import draft
+                    out=draft(q,parts[2],parse_qs(url.query).get('kind',[''])[-1])
                 elif len(parts)==4 and parts[3]=='download':
                     r,p=q.result(parts[2]);data=p.read_bytes()
                     self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition','attachment; filename="'+r['id']+'.csv"');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
@@ -69,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith('/api/assets/') and len(path.split('/'))==4:out=s.detail(path.split('/')[-1])
             elif path in ['/api/promotions','/api/tasks']:
                 items=s.records('promotion' if path.endswith('promotions') else 'task');out=dict(items=items,total=len(items))
+            elif path.startswith('/api/promotions/') and len(path.split('/'))==4:
+                out=s.promotion_detail(path.split('/')[-1])
             elif not path.startswith('/api/'):
                 # Prefer the Harness-local Vite build. Never serve arbitrary paths.
                 rel=path.lstrip('/')
@@ -77,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not p.is_file():
                     p=dist/'index.html'
                 if not p.is_file():raise Error('React frontend is not built; run `cd frontend && npm run build`',404)
-                data=p.read_bytes();ext=p.suffix.lower();ctype={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'}.get(ext,'application/octet-stream');self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(data);return
+                data=p.read_bytes();ext=p.suffix.lower();ctype={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webp':'image/webp'}.get(ext,'application/octet-stream');self.send_response(200);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers();self.wfile.write(data);return
             else:raise Error('Route not found',404)
             self.send_json(out)
         except Error as e:self.send_json(dict(error=str(e)),e.status)
@@ -121,6 +138,9 @@ class Handler(BaseHTTPRequestHandler):
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='analyze':out=self.server.ai.analyze(parts[2],d.get('question',''))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='validate':out=self.server.queries.validate(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='promote':out=self.server.queries.promote(parts[2],d);status=201
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='extract':
+                from .curation import stage
+                out=stage(self.server.queries,parts[2],d);status=201
             elif parts==['api','scan']:out=s.scan()
             elif parts==['api','knowledge','sync']:
                 from .knowledge import build

@@ -53,7 +53,7 @@ def _validate_calendar_series(node):
         raise Error("本地 GENERATE_SERIES 需要有效的固定起止日期和 INTERVAL '1 day'，最多生成 "
                     f"{MAX_ROWS} 天。")
 
-def validate_sql(sql, source, *, repair_local_dates=False, portfolio=False):
+def validate_sql(sql, source, *, repair_local_dates=False):
     import sqlglot
     from sqlglot import exp
     if not isinstance(sql,str) or not sql.strip() or len(sql)>60000:
@@ -82,8 +82,8 @@ def validate_sql(sql, source, *, repair_local_dates=False, portfolio=False):
                     continue
             name=node.name.upper() if isinstance(node,exp.Anonymous) else node.sql_name().upper()
             if name in {'AND','OR','NOT','IN','LIKE','IS','BETWEEN','CASE','WHEN','ELSE'}:continue
-            if name not in FUNCTIONS and not (portfolio and source == 'thinkingdata'
-                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY'}):
+            if name not in FUNCTIONS and not (source == 'thinkingdata'
+                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY'}):
                 raise Error('Function is not in the read-only allowlist: '+name)
     ctes={x.alias_or_name.lower() for x in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
@@ -133,7 +133,8 @@ class Queries:
         # Old running jobs cannot be trusted after process restart.
         for r in store.records('run'):
             if r.get('state') in ('queued','running'):
-                r.update(state='failed',status='failed',error='Harness restarted; submit a fresh run',finished_at=now())
+                r.update(state='failed',status='failed',error_code='run_interrupted',
+                         error='Harness restarted; submit a fresh run',finished_at=now())
                 self.save(r)
     def save(self,r):
         self.store.local(r['path']+'/run.json').write_text(json.dumps(r,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -182,15 +183,6 @@ class Queries:
         r.update({k:d.get(k,'') for k in ('game','version','category')})
         r.update(provider_route=mapping,auto=bool(d.get('auto')),ai=ai_metadata)
         return self._enqueue(r)
-    def submit_portfolio(self, question, title):
-        from .portfolio import REPORT, window
-
-        start, end = window(question)
-        return self._enqueue(dict(title=title, question=question, source='thinkingdata', adapter='cli',
-                                  region='global', project='跨项目', game='跨项目月报', version='海外',
-                                  category='kpi', auto=True, state='queued', created_at=now(),
-                                  validation=None, portfolio=dict(report=REPORT, start=start.isoformat(),
-                                                                  end_exclusive=end.isoformat())))
     def _enqueue(self,r):
         with self.lock:
             if len(self.active)>=2:raise Error('Two queries already running; wait for completion',429)
@@ -248,6 +240,56 @@ class Queries:
             reader=csv.reader(f);columns=next(reader);rows=[]
             for _,row in zip(range(100),reader):rows.append(row)
         return dict(columns=columns,rows=rows,total=r['row_count'],preview_limit=100,download='/api/runs/'+rid+'/download')
+    def combine_comparison(self, run, results):
+        """Attach a CSV to the ordinary run, preserving the child result columns and provenance."""
+        import io
+
+        headers = ['游戏', '地区／版本', '数据源', '执行项目', '状态']
+        columns = []
+        sources = []
+        for child in results:
+            if child.get('query_run_id') and child['status'] == 'completed':
+                executed, path = self.result(child['query_run_id'])
+                with path.open(encoding='utf-8-sig', newline='') as stream:
+                    fieldnames = next(csv.reader(stream))
+                if len(set(fieldnames)) != len(fieldnames):
+                    raise Error('子查询返回重复列名，请在子查询结果中查看各列')
+                columns.extend(field for field in fieldnames if field not in columns)
+                sources.append(path)
+            else:
+                sources.append(None)
+        output_columns = headers + [f'结果 · {column}' if column in headers else column for column in columns]
+        if len(output_columns) != len(set(output_columns)):
+            raise Error('子查询使用了冲突的列名，请在子查询结果中查看各列')
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer)
+        writer.writerow(output_columns)
+        count = 0
+        for child, path in zip(results, sources):
+            route = child['route']
+            prefix = [route.get(key, '') for key in ('game','version','source','project')]
+            if route.get('edition'):
+                prefix[1] = f"{prefix[1]} / {route['edition'].upper()}"
+            if path:
+                with path.open(encoding='utf-8-sig', newline='') as stream:
+                    found = False
+                    for row in csv.DictReader(stream):
+                        found = True
+                        writer.writerow([*prefix, '已取得', *(row.get(field, '') for field in columns)])
+                        count += 1
+                        if count > MAX_ROWS or buffer.tell() > MAX_BYTES:
+                            raise Error('跨游戏结果超过导出上限，请直接查看各子查询结果')
+                if found:
+                    continue
+            message = child.get('message') or '查询成功，结果为空'
+            writer.writerow([*prefix, message, *[''] * len(columns)])
+            count += 1
+        raw = buffer.getvalue().encode('utf-8-sig')
+        if len(raw) > MAX_BYTES:
+            raise Error('跨游戏结果超过导出上限，请直接查看各子查询结果')
+        self.store.local(run['path']+'/result.csv').write_bytes(raw)
+        return dict(row_count=count, columns=output_columns, sha256=hashlib.sha256(raw).hexdigest(),
+                    bytes=len(raw), finished_at=now(), validation=None, project='跨游戏')
     def validate(self,rid,d):
         with self.lock:
             r,p=self.result(rid)

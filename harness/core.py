@@ -123,7 +123,17 @@ class Store:
                     safe_path(root,'',False)
                     if not root.is_dir():raise FileNotFoundError('Configured root does not exist')
                     def walk_error(e): errors.append(str(e))
-                    for folder, dirs, files in os.walk(root,followlinks=False,onerror=walk_error):
+                    if source.get('role') == 'events' and source.get('games'):
+                        from .tracking import documents
+
+                        paths = [safe_path(root, item['path']) for item in documents(source)]
+                        folders = ((path.parent, [], [path.name]) for path in paths)
+                    elif 'files' in source:
+                        paths = [safe_path(root, rel) for rel in dict.fromkeys(source['files'])]
+                        folders = ((path.parent, [], [path.name]) for path in paths)
+                    else:
+                        folders = os.walk(root,followlinks=False,onerror=walk_error)
+                    for folder, dirs, files in folders:
                         dirs[:]=[d for d in dirs if not blocked(d) and not linked(Path(folder)/d)]
                         for name in files:
                             if blocked(name):continue
@@ -259,20 +269,42 @@ class Store:
         with self.lock:
             p=self.record(rid,'promotion');state=d.get('state')
             if state not in ['draft','approved','rejected']:raise Error('Invalid review state')
+            if p.get('curation'):
+                if p['state'] == state and state != 'draft':
+                    if state == 'approved':
+                        self.promotion_files(p)
+                    return p
+                if p['state'] != 'draft' or state == 'draft':
+                    raise Error('这份候选已完成审查。修改内容后可重新提交。',409)
+                if state == 'approved':
+                    self.promotion_files(p)
             q=self.quality(d.get('quality',p['quality']));note=self.text_field(d,'review_note',False)
             if state=='approved' and (not all(q.values()) or not note):raise Error('Approval requires all quality fields and review_note')
             p.update(state=state,quality=q,review_note=note,updated_at=now())
             return self.save('promotion',p)
+    def promotion_files(self,p):
+        files=[]
+        for entry in p['provenance']:
+            raw=safe_bytes(self.root,p['candidate_path']+'/'+entry['file'])
+            if digest(raw)!=entry['sha256']:raise Error('Candidate changed after staging; create a new candidate',409)
+            files.append((entry,raw))
+        return files
+    def promotion_detail(self,rid):
+        p=self.record(rid,'promotion')
+        files=self.promotion_files(p)
+        detail={**p,'files':[dict(name=entry['file'],text=raw.decode('utf-8-sig')) for entry,raw in files]}
+        if p.get('curation') and p['state']=='approved':
+            entry, _=files[0]
+            path=str(self.local(p['candidate_path']+'/'+entry['file']))
+            detail['knowledge']=dict(id=digest((path+'\0'+entry['sha256']).encode()),
+                                     game=p['route']['game'] or '__shared__')
+        return detail
     def export(self,rid):
         with self.lock:
             p=self.record(rid,'promotion')
             if p['target']=='cases':raise Error('Legacy case export disabled; use a validated run method case',409)
             if p['state']!='approved':raise Error('Only approved candidates can be exported',409)
-            raw_files=[]
-            for entry in p['provenance']:
-                raw=safe_bytes(self.root,p['candidate_path']+'/'+entry['file'])
-                if digest(raw)!=entry['sha256']:raise Error('Candidate changed after staging; create a new candidate',409)
-                raw_files.append((entry,raw))
+            raw_files=self.promotion_files(p)
             rel='workspace/promotions/'+rid+'/exports/'+uuid.uuid4().hex;dest=self.local(rel);dest.mkdir(parents=True)
             for entry,raw in raw_files:self.local(rel+'/'+entry['file']).write_bytes(raw)
             readme='# '+p['title']+'\n\nApproved local candidate; NOT installed to external repositories.\n\nTarget: '+p['target']+'\n\n'+'\n'.join('- '+k+': '+v for k,v in p['quality'].items())+'\n\nReview: '+p['review_note']+'\n\nEvidence is reviewer-supplied, not automatic execution certification.\n'

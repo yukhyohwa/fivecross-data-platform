@@ -50,6 +50,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(w['refresh']['strategy'], 'sql')
         self.assertIsNone(w['next_run_at'])
         self.assertEqual(self.dash.result(w['id'])['total'], 2)
+        analysis={'summary':'已有解读'}
+        self.queries.save(dict(run,analysis=analysis))
+        self.assertEqual(self.dash.result(w['id'])['analysis'],analysis)
 
     def test_daily_schedule_and_refresh_sql(self):
         run = self._run()
@@ -68,6 +71,7 @@ class DashboardTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(r['state'], 'completed', r.get('error'))
         self.assertEqual(self.dash.result(w['id'])['total'], 2)
+        self.assertIsNone(self.dash.result(w['id'])['analysis'])
 
     def test_update_viz_and_reject_bad_columns(self):
         run = self._run()

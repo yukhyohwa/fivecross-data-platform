@@ -3,6 +3,7 @@ import {useStore} from '../../stores/useStore';
 import {api} from '../../services/api';
 import type {AnyRecord} from '../../services/api';
 import Icon from '../layout/Icon';
+import {ExtractionForm} from '../workspaces/RecordsWorkspace';
 export default function ResultPanel(){
  const selectedRun=useStore(s=>s.selectedRun);
  return <section className="panel result-panel">
@@ -14,15 +15,18 @@ export default function ResultPanel(){
   </div>}
  </section>
 }
-type RunResultProps={id:string; inline?:boolean; initialData?:AnyRecord; analysis?:AnyRecord; analysisError?:string};
+type RunResultProps={id:string; sourceRunId?:string; inline?:boolean; initialData?:AnyRecord; analysis?:AnyRecord; analysisError?:string};
 
-export function RunResult({id,initialData,analysis,analysisError}:RunResultProps){
+export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}:RunResultProps){
  const [run,setRun]=useState<any>(null);const [data,setData]=useState<AnyRecord|null>(initialData??null);const [error,setError]=useState('');const [reviewer,setReviewer]=useState('');const [note,setNote]=useState('');
  const [saveOpen,setSaveOpen]=useState(false);const [saveMsg,setSaveMsg]=useState('');const [saveForm,setSaveForm]=useState({title:'',mode:'manual',time:'09:00',strategy:'ai'});
  const [analyzing,setAnalyzing]=useState(false);
+ const [extract,setExtract]=useState<'sql'|'method'|null>(null);
+ const failedComparison=run?.comparison_summary?.completed===0;
+ const hasResult=run?.state==='completed'&&!failedComparison;
  const analyze=async()=>{setAnalyzing(true);try{const a=await api.post(`runs/${id}/analyze`,{});setRun((r:any)=>({...r,analysis:a}))}catch(e:any){setError(e.message)}finally{setAnalyzing(false)}};
- const saveToBoard=async()=>{try{await api.post('dashboards',{run_id:id,title:saveForm.title||undefined,refresh:{mode:saveForm.mode,time:saveForm.time,strategy:saveForm.strategy}});setSaveMsg('已保存，可在「自定义报表」中查看和刷新。');setSaveOpen(false)}catch(e:any){setSaveMsg(e.message)}};
- useEffect(()=>{let active=true;let timer:ReturnType<typeof setTimeout>;const load=async()=>{try{const r=await api.run(id);if(!active)return;setRun(r);if(r.state==='completed'){const d=await api.result(id);if(active)setData(d)}else if(['queued','running'].includes(r.state))timer=setTimeout(load,1000)}catch(e:any){if(active)setError(e.message)}};load();return()=>{active=false;clearTimeout(timer)}},[id]);
+ const saveToBoard=async()=>{try{await api.post('dashboards',{run_id:id,title:saveForm.title||undefined,refresh:{mode:saveForm.mode,time:saveForm.time,strategy:saveForm.strategy}});setSaveMsg('已保存，可在「订阅看板」中查看和刷新。');setSaveOpen(false)}catch(e:any){setSaveMsg(e.message)}};
+ useEffect(()=>{let active=true;let timer:ReturnType<typeof setTimeout>;const load=async()=>{try{const r=await api.run(id);if(!active)return;setRun(r);if(r.state==='completed'&&r.comparison_summary?.completed!==0){const d=await api.result(id);if(active)setData(d)}else if(['queued','running'].includes(r.state))timer=setTimeout(load,1000)}catch(e:any){if(active)setError(e.message)}};load();return()=>{active=false;clearTimeout(timer)}},[id]);
  const validate=async()=>{try{setRun(await api.post(`runs/${id}/validate`,{reviewer,note,confirmed:true}));setError('')}catch(e:any){setError(e.message)}};
  const interpretation=run?.analysis||analysis;
  const interpretationError=run?.analysis_error||analysisError;
@@ -35,16 +39,25 @@ export function RunResult({id,initialData,analysis,analysisError}:RunResultProps
   {error&&<p role="alert">{error}</p>}
   {saveMsg&&<p role="status" className="settings-message">{saveMsg}</p>}
   {run&&<div className="run-result-actions">
-   <span className="badge">{run.state} · {run.portfolio?'数数海外跨项目月报':`项目 ${run.project}`}</span>
-   {run.state==='completed'&&<button className="quiet-button" onClick={()=>setSaveOpen(o=>!o)}>保存为自定义报表</button>}
-   {run.state==='completed'&&!interpretation&&<button className="quiet-button" onClick={analyze} disabled={analyzing}>{analyzing?'解读中…':'分析解读'}</button>}
+   <span className="badge">{failedComparison?'失败':run.state} · {run.comparison_results?'跨游戏查询':run.portfolio?'海外月报':`项目 ${run.project}`}</span>
+   {hasResult&&<button className="quiet-button" onClick={()=>setSaveOpen(o=>!o)}>保存到订阅看板</button>}
+   {hasResult&&!interpretation&&<button className="quiet-button" onClick={analyze} disabled={analyzing}>{analyzing?'解读中…':'分析解读'}</button>}
+   {hasResult&&run.sql&&<button className="quiet-button" onClick={()=>setExtract('sql')}>提炼 SQL</button>}
+   {hasResult&&!interpretation&&<button className="quiet-button" onClick={()=>setExtract('method')}>提炼分析方法</button>}
   </div>}
-  {saveOpen&&<div className="board-settings"><label>报表名称<input value={saveForm.title} onChange={e=>setSaveForm(f=>({...f,title:e.target.value}))} placeholder={run?.title||'自定义报表'}/></label><label>刷新方式<select value={saveForm.mode} onChange={e=>setSaveForm(f=>({...f,mode:e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>{saveForm.mode==='daily'&&<label>每天几点<input type="time" value={saveForm.time} onChange={e=>setSaveForm(f=>({...f,time:e.target.value}))}/></label>}<label>刷新逻辑<select value={saveForm.strategy} onChange={e=>setSaveForm(f=>({...f,strategy:e.target.value}))}><option value="ai">重问模型（日期窗口滚动）</option><option value="sql">重跑已保存 SQL（不耗模型）</option></select></label><div className="toolbar"><button className="primary" onClick={saveToBoard}>保存</button><button onClick={()=>setSaveOpen(false)}>取消</button></div></div>}
+  {extract&&(extract==='sql'||!interpretation)&&<ExtractionForm key={extract} runId={sourceRunId} kind={extract} close={()=>setExtract(null)}/>}
+  {saveOpen&&<div className="board-settings"><label>报表名称<input value={saveForm.title} onChange={e=>setSaveForm(f=>({...f,title:e.target.value}))} placeholder={run?.title||'订阅看板'}/></label><label>刷新方式<select value={saveForm.mode} onChange={e=>setSaveForm(f=>({...f,mode:e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>{saveForm.mode==='daily'&&<label>每天几点<input type="time" value={saveForm.time} onChange={e=>setSaveForm(f=>({...f,time:e.target.value}))}/></label>}<label>刷新逻辑<select value={saveForm.strategy} onChange={e=>setSaveForm(f=>({...f,strategy:e.target.value}))}><option value="ai">重问模型（日期窗口滚动）</option><option value="sql">重跑已保存 SQL（不耗模型）</option></select></label><div className="toolbar"><button className="primary" onClick={saveToBoard}>保存</button><button onClick={()=>setSaveOpen(false)}>取消</button></div></div>}
   {run?.error&&<p role="alert">{run.error}</p>}
+  {run?.comparison_results&&<details className="muted" open={failedComparison||undefined}><summary>各目标取数情况</summary>
+   <ul>{run.comparison_results.map((item:AnyRecord,index:number)=><li key={item.run_id||index}>
+    {item.route.game} / {item.route.version}{item.route.edition?` / ${item.route.edition.toUpperCase()}`:''} · {item.route.source}{item.route.project?` · 项目 ${item.route.project}`:''} · {item.message||(item.status==='completed'?'已取得':item.status)}
+    {item.status==='completed'&&item.query_run_id&&<> · <a href={`/api/runs/${item.query_run_id}/download`}>下载该目标 CSV</a></>}
+   </li>)}</ul>
+  </details>}
   {run?.portfolio&&run.receipt?.metadata&&<details className="muted"><summary>范围与指标口径</summary>
    <p>{run.receipt.metadata.scope}</p><p>{run.receipt.metadata.metric_policy}</p>
   </details>}
-  {data&&<div className="run-result-data">
+  {data&&!failedComparison&&<div className="run-result-data">
    <div className="run-result-actions muted">
     <span>{data.rows.length<data.total?`预览 ${data.rows.length} / ${data.total} 行`:`${data.total} 行`}</span>
     {data.download&&<a href={data.download}>下载 CSV</a>}
@@ -56,16 +69,18 @@ export function RunResult({id,initialData,analysis,analysisError}:RunResultProps
    </div>
   </div>}
   {!run&&!data&&!error&&<p role="status" className="muted">正在读取结果…</p>}
-  {interpretation?<ResultAnalysis analysis={interpretation}/>:interpretationError&&<p role="alert">分析解读失败：{interpretationError}</p>}
-  {run?.state==='completed'&&(!run.validation
+  {interpretation?<ResultAnalysis analysis={interpretation} onExtract={run?.state==='completed'?()=>setExtract('method'):undefined}/>:interpretationError&&<p role="alert">分析解读失败：{interpretationError}</p>}
+  {interpretation&&extract==='method'&&<ExtractionForm runId={sourceRunId} kind="method" close={()=>setExtract(null)}/>}
+  {hasResult&&(!run.validation
    ?<details><summary>核对查询结果</summary>{validationForm}</details>
-   :<><p className="badge">用户已验证：{run.validation.reviewer}</p><MethodForm id={id}/></>)}
+   :<p className="badge">用户已验证：{run.validation.reviewer}</p>)}
  </div>;
 }
 
-function ResultAnalysis({analysis}:{analysis:AnyRecord}){
+export function ResultAnalysis({analysis,onExtract}:{analysis:AnyRecord;onExtract?:()=>void}){
  return <section className="analysis-card" aria-label="分析解读">
-  <h3>分析解读</h3><p>{analysis.summary}</p>
+  <div className="toolbar analysis-heading"><h3>分析解读</h3>{onExtract&&<button className="quiet-button" onClick={onExtract}>提炼分析方法</button>}</div>
+  <p>{analysis.summary}</p>
   {analysis.composition?.length>0&&<div className="analysis-block"><strong>构成占比</strong><ul>{analysis.composition.map((c:any,i:number)=><li key={i}>{c.name}：{c.value}（{(Number(c.share)*100).toFixed(1)}%）</li>)}</ul></div>}
   {analysis.declines?.length>0&&<div className="analysis-block"><strong>明显下滑</strong><ul>{analysis.declines.map((d:any,i:number)=><li key={i}>{d.name}：{d.previous} → {d.current}（{d.change_pct}%）</li>)}</ul></div>}
   {analysis.findings?.length>0&&<div className="analysis-block"><strong>其他发现</strong><ul>{analysis.findings.map((f:any,i:number)=><li key={i}><b>{f.title}</b>：{f.detail}</li>)}</ul></div>}
@@ -73,5 +88,3 @@ function ResultAnalysis({analysis}:{analysis:AnyRecord}){
   <small className="muted">{analysis.disclosure}</small>
  </section>;
 }
-const methodFields:Record<string,string>={objective:'分析目标',approach:'方法与步骤',grain_identity:'统计粒度与身份',source_routing:'数据源与版本',parameters_windows:'日期与参数',transformations:'计算与转换',exclusions_currency:'排除与币种',verification:'验证依据',caveats:'限制',rerun_instructions:'复用步骤'};
-function MethodForm({id}:{id:string}){const [values,setValues]=useState<Record<string,string>>({});const [message,setMessage]=useState('');const fields={title:'方法名称',...methodFields};const save=async()=>{try{await api.post(`runs/${id}/promote`,values);setMessage('已保存本项目内的方法候选。')}catch(e:any){setMessage(e.message)}};return <details><summary>整理可复用方法</summary><p>填写方法与口径，提交后保存为本地候选。</p>{Object.entries(fields).map(([key,label])=><label key={key}>{label}<textarea value={values[key]||''} onChange={e=>setValues({...values,[key]:e.target.value})}/></label>)}<button disabled={!Object.keys(fields).every(k=>values[k]?.trim())} onClick={save}>保存方法候选</button>{message&&<p>{message}</p>}</details>}

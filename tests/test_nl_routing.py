@@ -2,6 +2,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from harness import knowledge
 from harness.core import Store
 from harness.retrieval import Retrieval
 
@@ -47,7 +49,22 @@ class NaturalLanguageRoutingTests(unittest.TestCase):
         self.assertEqual(self.r.infer({'question': '韩国 蜡笔小新 DAU 和留存'})['category'], 'kpi')
         self.assertEqual(self.r.infer({'question': '韩国 蜡笔小新 活动'})['category'], 'event')
         self.assertEqual(self.r.infer({'question':'韩国 蜡笔小新 收入，沿用 KPI 参考 SQL'})['category'],'payment')
-        self.assertFalse(self.r.infer({'question':'韩国 蜡笔小新 收入和活跃'})['inferred'])
+        self.assertTrue(self.r.infer({'question':'韩国 蜡笔小新 收入和活跃'})['inferred'])
+        self.assertEqual(self.r.infer({'question':'项目18 本周 gacha 参与率'})['category'],'event')
+        routed=self.r.infer({'question':'项目18 本周 gacha 参与率'})
+        self.assertEqual((routed['game'],routed['version'],routed['project']),('crayon_shinchan','tw','18'))
+
+    def test_discovery_search_broadens_without_scope_and_scopes_by_provider_id(self):
+        def case(project,game,rank):
+            body=f'{rank} gacha 参与率，来源 ta.v_event_{project}'.encode()
+            return knowledge._entry('cases',game,f'{game}/{rank}/README.md',body,game=game,version='unversioned')
+        entries=[case('18','crayon_shinchan','s_class'),case('23','jump_assemble','s_class')]
+        with patch('harness.knowledge.load',return_value=entries), patch('harness.knowledge.status',return_value={'ready':True,'stale':False}):
+            broad=self.r.search({'mode':'nl','question':'历次 S 类 gacha 的参与率'})
+            scoped=self.r.search({'mode':'nl','question':'数数项目18历次 S 类 gacha 的参与率'})
+        self.assertEqual({item['game'] for item in broad['items']},{'crayon_shinchan','jump_assemble'})
+        self.assertEqual([item['game'] for item in scoped['items']],['crayon_shinchan'])
+        self.assertTrue(scoped['items'][0]['provider_project_match'])
 
 if __name__ == '__main__':
     unittest.main()

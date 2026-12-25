@@ -2,9 +2,44 @@
 from __future__ import annotations
 import hashlib, json, re
 from pathlib import Path
-from .core import Error, now, safe_bytes
+from .core import Error, now, safe_bytes, safe_path
 
 BASE = Path('C:/Users/5xgames/Desktop/github')
+DATA_SOURCES = {
+    'odps': '阿里云 MaxCompute',
+    'hologres': '阿里云 Hologres',
+    'thinkingdata': '数数 Trino',
+    'local': '本地备份',
+    'mixed': '跨数据源',
+}
+ENGINE_MARKERS = {
+    'odps': r'\b(?:maxcompute[r]?|odps)\b',
+    'hologres': r'\b(?:hologres|holo)\b',
+    'thinkingdata': r'\b(?:trino|thinkingdata|v_event_\d+)\b|数数',
+    'local': r'\b(?:duckdb|sqlite|local)\b|本地备份',
+}
+
+
+def data_source(entry):
+    if entry.get('data_source'):
+        return entry['data_source']
+    path = entry['source_path'].lower()
+    dialect = entry.get('dialect', '').lower()
+    found = {source for source, marker in ENGINE_MARKERS.items() if re.search(marker, path)}
+    if re.search(r'(?:^|[^a-z0-9])mixed(?:[^a-z0-9]|$)', path):
+        return 'mixed'
+    if len(found) > 1:
+        return 'mixed'
+    if found:
+        return found.pop()
+    if entry['layer'] in ('cases', 'sql'):
+        found = {source for source, marker in ENGINE_MARKERS.items()
+                 if re.search(marker, entry.get('text', ''), re.I)}
+        if len(found) > 1:
+            return 'mixed'
+        if found:
+            return found.pop()
+    return next((source for source, marker in ENGINE_MARKERS.items() if re.fullmatch(marker, dialect)), '')
 
 def sha(data): return hashlib.sha256(data).hexdigest()
 def _read(p): return p.read_bytes()
@@ -94,7 +129,7 @@ def build(store):
                 if text: add('methodology',p,str(p.relative_to(BASE)).replace('\\','/'),text,kind='business-method',knowledge_category='general_knowledge',game='__generic__',version='unversioned',architecture_agnostic=True,source_sha256=sha(_read(p)),reviewed=bool(reviewed))
     # Reference collections use an explicit document list and their own browse group.
     for collection in config.get('knowledge_collections', []):
-        base = store.root / collection['root']
+        base = store.root / (store.source(collection['source'])['root'] if collection.get('source') else collection['root'])
         if not base.is_dir():
             continue
         for rel in collection['documents']:
@@ -104,6 +139,48 @@ def build(store):
             add('methodology', base / rel, Path(rel).as_posix(), text,
                 kind='reference-document', knowledge_category='general_knowledge',
                 game=collection['id'], version='unversioned', collection_label=collection['label'])
+    for schedule in config.get('event_schedules', []):
+        from .event_schedule import render
+
+        base = store.root / (store.source(schedule['source'])['root'] if schedule.get('source') else schedule['root'])
+        if not base.is_dir():
+            continue
+        rel = schedule['path']
+        raw = safe_bytes(base,rel)
+        text, table = render(raw,schedule)
+        add('database', base / rel, Path(rel).as_posix(), text,
+            kind='event-schedule', knowledge_category='event-schedule', title=schedule['title'],
+            game=schedule['game'], version=schedule['version'], data_source=schedule['data_source'],
+            provider_project=str(schedule['provider_project']), source_sha256=sha(raw), table=table)
+    from .tracking import documents, workbook_bytes, workbook_preview
+
+    tracking_games = {}
+    for source in store.sources:
+        if source.get('role') != 'events' or not source.get('games'):
+            continue
+        base = Path(source['root'])
+        for document in documents(source):
+            relative = document['path']
+            path = base / relative
+            game = document['game']
+            tracking_games[game] = source['id']
+            meta = dict(game=game, kind='tracking-document', knowledge_category='tracking',
+                        data_source='thinkingdata', registered_source=source['id'],
+                        tracking_artifact=document['artifact'], version=document['version'])
+            if path.suffix.lower() == '.xlsx':
+                raw = workbook_bytes(base, relative)
+                preview, sheets = workbook_preview(safe_path(base, relative), document['sheets'])
+                add('database', path, relative, preview, **meta, file_type='xlsx',
+                    source_sha256=sha(raw), sheets=sheets, title=f'验收工作簿 · {path.name}')
+            else:
+                raw = safe_bytes(base, relative)
+                content = raw.decode('utf-8-sig')
+                heading = re.search(r'^#[ \t]+([^\r\n]+)', content, re.M)
+                title = heading[1].strip() if heading else path.stem
+                if document['artifact'] == 'project-readme':
+                    title = '项目说明 · README.md'
+                add('database', path, relative, content, **meta, source_sha256=sha(raw),
+                    title=title)
     # Cases are strictly README.md; outputs and SQL are intentionally not traversed.
     cases=BASE/'fivecross-analysis-cases'
     if cases.is_dir():
@@ -132,74 +209,203 @@ def build(store):
         for p in sql.glob('games/**/*.sql'):
             rel=p.relative_to(sql)
             if permitted(rel):add('sql',p,rel.as_posix(),kind='executable-sql',knowledge_category='sql',game=_game(rel),version=_version(rel),dialect=rel.parts[2] if len(rel.parts)>2 else 'unknown')
-    # Project entities are registered from the SQL library's explicit games root,
-    # never from README names, arbitrary directories, or methodology documents.
-    registry={'schema':2,'scope':scope,'projects':[{'id':g,'name':g,'source':'fivecross-sql-lib','registered_by':'README / game rules scope','versions':sorted({e['version'] for e in entries if e['game']==g and e['version']!='unversioned'})} for g in sorted(allowed)]}
-    manifest={'schema':1,'built_at':now(),'entries':[{k:v for k,v in e.items() if k!='text'} for e in entries], 'counts':{l:sum(e['layer']==l for e in entries) for l in ('database','methodology','cases','sql')},'sources':sorted({e['source'] for e in entries})}
+    for relative, engine in (
+        ('platforms/kpi_overview_v1/README.md', 'mixed'),
+        ('platforms/kpi_overview_v2/all_games_monthly_kpi.sql', 'thinkingdata'),
+    ):
+        path = cases / relative
+        if path.is_file():
+            add('cases', path, relative, kind='case', game='__shared__', data_source=engine)
+    backup = next((s for s in store.sources if s.get('role') == 'backup'), None)
+    if backup:
+        backup_root = Path(backup['root'])
+        for relative in ('README.md', 'docs/BACKUP_RUNBOOK.md'):
+            if (backup_root / relative).is_file():
+                raw = safe_bytes(backup_root, relative)
+                add('database', backup_root / relative, relative, raw.decode('utf-8'),
+                    kind='backup-reference', game='__local_backup__', data_source='local',
+                    collection_label='本地备份参考')
+    registry = {'schema':2,'scope':scope,'projects':[]}
+    for game in sorted(allowed | tracking_games.keys()):
+        versions = {entry['version'] for entry in entries if entry['game']==game and entry['version']!='unversioned'}
+        registry['projects'].append(dict(id=game, name=game,
+            source='fivecross-sql-lib' if game in allowed else tracking_games[game],
+            registered_by='README / game rules scope' if game in allowed else 'Configured tracking game mapping',
+            versions=sorted(versions)))
+    manifest={'schema':1,'built_at':now(),'entries':[{k:v for k,v in e.items() if k not in ('text','table')} for e in entries], 'counts':{l:sum(e['layer']==l for e in entries) for l in ('database','methodology','cases','sql')},'sources':sorted({e['source'] for e in entries})}
     (root/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     (root/'entries.json').write_text(json.dumps(entries,ensure_ascii=False),encoding='utf-8')
     (root/'project-registry.json').write_text(json.dumps(registry,ensure_ascii=False,indent=2),encoding='utf-8')
     return {'counts':manifest['counts'],'total':len(entries),'manifest':'.harness/knowledge/manifest.json','stale':False}
 
 def load(store):
+    from .curation import published
+
     p=store.local('.harness/knowledge/entries.json')
-    if not p.is_file(): return []
-    return json.loads(p.read_text(encoding='utf-8'))
+    entries=json.loads(p.read_text(encoding='utf-8')) if p.is_file() else []
+    return [*entries, *published(store)]
 
 def projects(store):
     """Project-first overview: one card per game with per-layer counts."""
     agg={}
+    counts = dict.fromkeys(DATA_SOURCES, 0)
     for e in load(store):
+        engine = data_source(e)
+        if engine in counts:
+            counts[engine] += 1
         g=e.get('game','unknown')
-        a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('database','methodology','cases','sql')}))
+        a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('event-schedule','database','methodology','cases','sql','tracking')}))
         if e.get('collection_label'):
             a['label'] = e['collection_label']
         a['total']+=1
-        if e.get('layer') in a['by_layer']:a['by_layer'][e['layer']]+=1
+        category = e.get('knowledge_category')
+        if category not in ('tracking','event-schedule'):
+            category = e['layer']
+        if category in a['by_layer']:a['by_layer'][category]+=1
     items=[agg[g] for g in sorted(agg,key=lambda g:(g.startswith('__'),g))]
-    return dict(items=items,total=sum(a['total'] for a in items))
+    return dict(items=items,total=sum(a['total'] for a in items),
+                data_sources=[dict(id=key,label=label,total=counts[key]) for key,label in DATA_SOURCES.items()])
 
-def browse(store,q='',layer='',game='',limit=100,offset=0):
+def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
     try:limit=max(1,min(200,int(limit)));offset=max(0,int(offset))
     except (ValueError,TypeError):raise Error('Invalid pagination')
     if len(q)>500:raise Error('Search too long')
     selected=[]
     for e in load(store):
-        if layer and e['layer']!=layer or game and e['game']!=game:continue
-        if q and q.lower() not in (e.get('collection_label','')+' '+e['source_path']+' '+e['text']).lower():continue
-        selected.append({**{k:v for k,v in e.items() if k not in ('text','stored_path')},'id':sha((e['source']+'\0'+e['sha256']).encode())})
-    selected.sort(key=lambda e:(e['layer'],e['game'],e['source_path']))
+        if game and e['game'] != game:
+            continue
+        if layer == 'reviewed-method':
+            if e.get('kind') != layer:
+                continue
+        elif layer in ('tracking','event-schedule'):
+            if e.get('knowledge_category') != layer:
+                continue
+        elif layer and e['layer'] != layer:
+            continue
+        source = data_source(e)
+        if engine and engine != source:
+            continue
+        if q and q.lower() not in (e.get('collection_label','')+' '+e.get('title','')+' '+e['source_path']+' '+e['text']).lower():continue
+        selected.append({**{k:v for k,v in e.items() if k not in ('text','stored_path','table')},
+                         'data_source':source,'id':sha((e['source']+'\0'+e['sha256']).encode())})
+    selected.sort(key=lambda e:(bool(game and e.get('kind')!='event-schedule'),e['layer'],e['game'],e['source_path']))
     return dict(items=selected[offset:offset+limit],total=len(selected),limit=limit,offset=offset)
 
-def detail(store,entry_id):
+def _lookup(store,entry_id):
     for e in load(store):
         if sha((e['source']+'\0'+e['sha256']).encode())==entry_id:
-            current=Path(e['source'])
-            stale=not current.is_file() or sha(current.read_bytes())!=e.get('source_sha256',e['sha256'])
-            return {**{k:v for k,v in e.items() if k!='stored_path'},'stale':stale,'historical_case':e['layer']=='cases'}
+            return e
     raise Error('Knowledge entry not found',404)
 
-def status(store):
-    p=store.local('.harness/knowledge/manifest.json')
-    if not p.is_file(): return {'ready':False,'stale':True,'counts':{}}
-    m=json.loads(p.read_text(encoding='utf-8')); stale=any(not Path(e['source']).is_file() or sha(_read(Path(e['source'])))!=e.get('source_sha256',e['sha256']) for e in m.get('entries',[]))
-    return {'ready':True,'stale':stale,'counts':m.get('counts',{}),'built_at':m.get('built_at')}
+def detail(store,entry_id):
+    e = _lookup(store,entry_id)
+    artifact = {}
+    if e.get('file_type') == 'xlsx':
+        artifact['download'] = f'/api/knowledge/{entry_id}/download'
+        try:
+            _verified_workbook(store, e)
+            stale = False
+        except (Error, OSError):
+            stale = True
+    else:
+        current = Path(e['source'])
+        stale = not current.is_file() or sha(current.read_bytes())!=e.get('source_sha256',e['sha256'])
+    return {**{k:v for k,v in e.items() if k!='stored_path'}, **artifact,
+            'stale':stale,'historical_case':e['layer']=='cases'}
 
-def search(store, game, version, category='', keywords='', source=''):
+def _verified_workbook(store, e):
+    from .tracking import workbook_bytes
+
+    if e.get('kind') != 'tracking-document' or e.get('file_type') != 'xlsx':
+        raise Error('Knowledge workbook not found',404)
+    source = store.source(e['registered_source'])
+    raw = workbook_bytes(source['root'], e['source_path'])
+    if sha(raw) != e['source_sha256']:
+        raise Error('埋点工作簿已更新，请同步知识库',409)
+    return raw
+
+def download_workbook(store,entry_id):
+    e = _lookup(store,entry_id)
+    return Path(e['source_path']).name, _verified_workbook(store, e)
+
+def status(store):
+    from .curation import published
+
+    p=store.local('.harness/knowledge/manifest.json')
+    ready=p.is_file()
+    m=json.loads(p.read_text(encoding='utf-8')) if ready else {}
+    stale=any(not Path(e['source']).is_file() or sha(_read(Path(e['source'])))!=e.get('source_sha256',e['sha256']) for e in m.get('entries',[]))
+    counts=m.get('counts',{}).copy()
+    for entry in published(store):
+        counts[entry['layer']]=counts.get(entry['layer'],0)+1
+        ready=True
+    return {'ready':ready,'stale':stale or not ready,'counts':counts,'built_at':m.get('built_at')}
+
+PROJECT_TABLE = re.compile(r'\b(?:v_event_|v_user_|user_result_cluster_|dim_)(\d+)(?!\d)', re.I)
+
+
+def provider_projects(text):
+    return set(PROJECT_TABLE.findall(text))
+
+
+def query_terms(question):
+    words = set(re.findall(r'[a-z][a-z_0-9]{2,}', question.lower()[:1600]))
+    words.difference_update({'case','sql','app','project','data','time','show','jump','which','what','and','with'})
+    for chunk in re.findall(r'[\u4e00-\u9fff]{2,}', question[:1600]):
+        words.update(chunk[i:i+2] for i in range(len(chunk)-1))
+    words.difference_update({'数据','請問','请问','这个','那个','是否','的话','参考','显示','本周','的是'})
+    if re.search(r'\bs\s*[-_ ]?(?:类|類|级|級|class|grade)',question,re.I):
+        words.update(('s_class','s-grade','s级','s級','s类','s類'))
+    return sorted(words)[:128]
+
+
+def search(store, game='', version='', category='', keywords='', source='', project='', question=''):
     terms=[x for x in str(keywords).lower().split() if x]
+    signals=query_terms(question)
     out=[]
     for e in load(store):
-        if e.get('game') not in (game,'__generic__','__shared__') or (version and e.get('version') not in version_variants(version)|{'unversioned'}): continue
-        hay=(e.get('source_path','')+' '+e.get('text','')).lower()
+        if game and e.get('game') not in (game,'__generic__','__shared__'):
+            continue
+        if version and e.get('version') not in version_variants(version)|{'unversioned'}:
+            continue
+        engine = data_source(e)
+        if source and e['layer'] in ('cases','sql') and engine and engine not in (source,'mixed'):
+            continue
+        body = e.get('text','')
+        projects = provider_projects(body) if e['layer'] in ('cases','sql') else set()
+        if e.get('kind') == 'event-schedule':
+            if source and engine != source:
+                continue
+            if question and not re.search(r'日程|日历|日曆|活动|活動|开池|開池|卡池|抽卡|限时|限時|复刻|復刻|gacha|schedule',question,re.I):
+                continue
+            projects = {e['provider_project']}
+        if project and projects and project not in projects:
+            continue
+        if e.get('kind') == 'tracking-document':
+            if (e.get('tracking_artifact') != 'project-readme' or (source and source != 'thinkingdata')
+                    or category not in ('schema','event','')):
+                continue
+        hay=(e.get('title','')+' '+e.get('source_path','')+' '+e.get('text','')).lower()
         if e['layer']=='sql':
             dialect=e.get('dialect','')
-            if source and dialect not in {'thinkingdata':{'trino'},'odps':{'maxcomputer','maxcompute'},'hologres':{'hologres'},'local':set()}.get(source,set()):continue
+            if source and dialect not in {'thinkingdata':{'trino'},'odps':{'maxcomputer','maxcompute'},'hologres':{'hologres','holo'},'local':{'duckdb'}}.get(source,set()):continue
             # Executable examples need an explicit matching version; broad game
             # rules may explain mappings, unversioned SQL must not supply schema.
-            if e.get('version') not in version_variants(version):continue
+            if version and e.get('version') not in version_variants(version) and not (project and projects=={project}):
+                continue
         if e['layer']=='methodology' and category:
             words={'payment':('收入','付费','充值','营收','revenue','payment','ltv','买量','roi'),'kpi':('留存','活跃','kpi','dau','retention'),'event':('活动','event','campaign'),'schema':('埋点','schema','字段')}.get(category,())
             if words and not any(w in hay for w in words):continue
         if terms and not any(t in hay for t in terms): continue
-        x={k:v for k,v in e.items() if k!='text'}; x['preview']=e.get('text','')[:12000]; x['preview_truncated']=len(e.get('text',''))>12000; out.append(x)
-    order={'database':0,'methodology':1,'cases':2,'sql':3}; return sorted(out,key=lambda x:(order[x['layer']],x['source_path']))
+        label=(e.get('title','')+' '+e['source_path']).lower()
+        relevance=sum(5 if term in label else int(term in hay) for term in signals)
+        if set(signals).intersection(('s_class','s-grade')) and re.search(r'\bs[-_ ](?:class|grade)|s[级級类類]',label):
+            relevance+=24
+        if not (game or version or source or project or terms) and signals and not relevance:
+            continue
+        x={k:v for k,v in e.items() if k not in ('text','table')}
+        x.update(preview=body[:12000], preview_truncated=len(body)>12000, relevance=relevance,
+                 provider_project_match=bool(project and projects=={project}))
+        out.append(x)
+    order={'database':0,'methodology':1,'cases':2,'sql':3}
+    return sorted(out,key=lambda x:(order[x['layer']],not x['provider_project_match'],-x['relevance'],x['source_path']))

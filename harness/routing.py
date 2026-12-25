@@ -25,6 +25,18 @@ def validate_identity(root, route):
 
 def validate_tables(sql, route, mapping=None):
     """Inspect parsed physical tables: comments and literals cannot satisfy a route."""
+    if route.get('source') in ('odps','hologres') and (mapping or {}).get('product_schema'):
+        import sqlglot
+        from sqlglot import exp
+        tree = sqlglot.parse_one(sql, read='hive' if route['source']=='odps' else 'postgres')
+        product = mapping['product_schema']
+        product_schemas = {table.db.lower() for table in tree.find_all(exp.Table)
+                           if re.fullmatch(r'g\d{8}', table.db, re.I)}
+        if product_schemas - {product}:
+            raise Error('SQL 引用了其他游戏的阿里云产品表', 422)
+        if route.get('auto') and route.get('category') in ('kpi','payment','event') and product not in product_schemas:
+            raise Error(f'业务查询需要已验证的阿里云产品表 {product}', 422)
+        return
     if route.get('source') != 'thinkingdata':
         return
     import sqlglot

@@ -61,7 +61,9 @@ class ResumeContracts(unittest.TestCase):
                'sql':'SELECT COUNT(*) FROM ta.v_event_24'}
         entries=[]
         for layer,text in texts.items():
-            entries.append(dict(layer=layer,text=text,source='/source/'+layer,source_path=layer+'/README.md',sha256=hashlib.sha256(text.encode()).hexdigest(),game='demo',version='kr'))
+            original=self.root/f'{layer}.md'
+            original.write_bytes(text.encode())
+            entries.append(dict(layer=layer,text=text,source=str(original),source_path=layer+'/README.md',sha256=hashlib.sha256(text.encode()).hexdigest(),game='demo',version='kr'))
         path=self.s.local('.harness/knowledge/entries.json');path.parent.mkdir(parents=True);path.write_text(json.dumps(entries),encoding='utf-8')
         with patch('harness.context_pack.load',return_value=entries):
             refs,audit=assemble(self.s,dict(items=entries),dict(self.mapping,category='payment'),lambda s:s)

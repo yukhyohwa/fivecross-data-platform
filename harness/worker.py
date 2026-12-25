@@ -12,16 +12,10 @@ from .routing import validate_identity,validate_tables
 def main():
     s=Store(os.environ.get('HARNESS_ROOT'));r=s.record(sys.argv[1],'run');dest=s.local(r['path']);receipt=dict(ok=False,run_id=r['id'],started_at=now())
     try:
-        if r.get('portfolio'):
-            from .portfolio import REPORT, collect
-            if r['source'] != 'thinkingdata' or r['region'] != 'global' or r['portfolio'].get('report') != REPORT:
-                raise Error('无效的跨项目月报路由')
-            columns,rows,meta=collect(s,r,cloud_query)
-        else:
-            validate_sql(r['sql'],r['source'])
-            mapping=validate_identity(s.root,r)
-            validate_tables(r['sql'],r,mapping)
-            columns,rows,meta=(local_query if r['source']=='local' else cloud_query)(s,r)
+        validate_sql(r['sql'],r['source'])
+        mapping=validate_identity(s.root,r)
+        validate_tables(r['sql'],r,mapping)
+        columns,rows,meta=(local_query if r['source']=='local' else cloud_query)(s,r)
         if len(rows)>MAX_ROWS or len(rows)>=1000000:raise Error('Result cap exceeded; narrow or partition query; no partial success')
         if not columns or any(len(row)!=len(columns) for row in rows):raise Error('Invalid result shape')
         p=s.local(r['path']+'/result.csv')

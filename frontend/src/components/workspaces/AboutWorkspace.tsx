@@ -14,9 +14,9 @@ const features: {workspace: string; mode?: Mode; icon: IconName; title: string; 
   {workspace: 'query', mode: 'nl', icon: 'spark', title: '智能问数', detail: '用一句话描述游戏、范围和指标。取数完成后，在原对话里看表格、分析解读和 CSV。'},
   {workspace: 'query', mode: 'sql', icon: 'query', title: 'SQL 工作台', detail: '指定数据连接和项目，编写并确认执行 SQL。需要时在结果侧栏发起分析解读。'},
   {workspace: 'assets', icon: 'assets', title: '项目知识库', detail: '按游戏查看业务规则、分析案例与参考 SQL。问数按项目和版本取用相关证据。'},
-  {workspace: 'dashboard', icon: 'dashboard', title: '自定义报表', detail: '从查询结果保存报表，配置图表和刷新方式。可以重跑已存 SQL，也可以由模型重新生成查询。'},
-  {workspace: 'tasks', icon: 'tasks', title: '查询记录', detail: '回到之前的问题，查看原始 SQL、处理阶段、结果和失败原因。'},
-  {workspace: 'promotions', icon: 'promotions', title: '方法沉淀', detail: '核对结果后，保存本次分析的目标、口径和复用步骤，形成待整理的方法候选。'},
+  {workspace: 'dashboard', icon: 'dashboard', title: '订阅看板', detail: '从查询结果保存报表，配置图表和刷新方式。可以重跑已存 SQL，也可以由模型重新生成查询。'},
+  {workspace: 'tasks', icon: 'tasks', title: '查询记录', detail: '查看执行 SQL 和结果，提炼 SQL 或分析方法，审核通过后纳入知识库。'},
+  {workspace: 'promotions', icon: 'promotions', title: '知识沉淀', detail: '分别核对 SQL、分析方法及其来源查询，审核通过后可在项目知识库中检索和复用。'},
 ];
 
 const sources = [
@@ -69,7 +69,7 @@ export default function AboutWorkspace() {
           <h2>系统架构</h2>
           <figure className="about-architecture">
             <div className="architecture-entry">
-              <Icon name="query"/><div><strong>浏览器工作台</strong><span>智能问数、SQL 工作台、知识库、自定义报表</span></div>
+              <Icon name="query"/><div><strong>浏览器工作台</strong><span>智能问数、SQL 工作台、知识库、订阅看板</span></div>
             </div>
             <div className="architecture-link" aria-hidden="true"/>
             <div className="architecture-entry architecture-core">
@@ -91,7 +91,7 @@ export default function AboutWorkspace() {
             <li><strong>确定查询范围</strong><p>识别灌篮台服、历史备份和收入指标。只有范围或口径仍有歧义时，才继续追问。</p></li>
             <li><strong>读取业务口径</strong><p>检索同项目、同版本的资料。选中备份文件后，结合相邻数据字典、实际字段和文件覆盖日期确定开服锚点与收入币种。</p></li>
             <li><strong>生成并执行 SQL</strong><p>根据数据源生成 SQL，通过只读校验后执行。SQL 工作台也可由用户自己编辑并确认执行。</p></li>
-            <li><strong>回看结果或保存为报表</strong><p>在对话看结果与解读，核对日期和缺口，再下载 CSV 或保存为自定义报表。</p></li>
+            <li><strong>回看结果或保存为报表</strong><p>在对话看结果与解读，核对日期和缺口，再下载 CSV 或保存到订阅看板。</p></li>
           </ol>
         </section>
 

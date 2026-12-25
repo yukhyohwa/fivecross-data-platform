@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from requests import Response
 from harness.core import Store, Error
 from harness.query import Queries
 from harness.ai import AI, safe_text, protect
@@ -86,6 +87,61 @@ class AITests(unittest.TestCase):
             response=post.return_value.__enter__.return_value;response.status_code=429;response.text=key
             with self.assertRaisesRegex(Error,'HTTP 429') as e:self.a.chat([])
             self.assertNotIn(key,str(e.exception))
+
+    def test_retries_empty_and_truncated_chat_with_larger_budget(self):
+        def response(finish, content):
+            output=Response()
+            output.status_code=200
+            output._content=json.dumps({'choices':[{'finish_reason':finish,'message':{'content':content}}]}).encode()
+            return output
+
+        config=dict(base_url='https://example.com/v1',model='qwen4-max',key_protected=protect('fixture-only'))
+        for finish, partial in [('length','unfinished answer'),('stop',None)]:
+            with self.subTest(finish=finish), patch('harness.ai.requests.post',side_effect=[
+                response(finish,partial),response('stop','complete answer'),
+            ]) as post:
+                self.assertEqual(self.a.chat([{'role':'user','content':'test'}],config),'complete answer')
+                payloads=[call.kwargs['json'] for call in post.call_args_list]
+                self.assertEqual([payload['max_tokens'] for payload in payloads],[4096,8192])
+                self.assertEqual([payload['model'] for payload in payloads],['qwen4-max','qwen4-max'])
+                self.assertEqual([payload['reasoning_effort'] for payload in payloads],['none','none'])
+
+        with patch('harness.ai.requests.post',side_effect=[
+            response('length','unfinished answer'),response('length','still unfinished'),
+        ]) as post:
+            with self.assertRaisesRegex(Error,'output limit after retry'):
+                self.a.chat([],config)
+            self.assertEqual(post.call_count,2)
+
+    def test_responses_retry_rejects_incomplete_output(self):
+        def response(status, data):
+            output=Response()
+            output.status_code=status
+            output._content=json.dumps(data).encode()
+            return output
+
+        config=dict(base_url='https://example.com/v1',model='test-reasoning',key_protected=protect('fixture-only'))
+        with patch('harness.ai.requests.post',side_effect=[
+            response(500,{'error':'endpoint not supported: /chat/completions'}),
+            response(200,{'status':'incomplete','incomplete_details':{'reason':'max_output_tokens'},'output_text':'partial'}),
+            response(200,{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'complete'}]}]}),
+        ]) as post:
+            self.assertEqual(self.a.chat([{'role':'user','content':'test'}],config),'complete')
+        self.assertEqual([call.args[0].rsplit('/',1)[-1] for call in post.call_args_list],['completions','responses','responses'])
+        self.assertEqual([call.kwargs['json']['max_output_tokens'] for call in post.call_args_list[1:]],[4096,8192])
+
+    def test_quota_error_is_readable_and_not_retried(self):
+        output=Response()
+        output.status_code=402
+        output._content=b'Not enough quota to pre-consume for this request: private gateway details'
+        config=dict(base_url='https://example.com/v1',model='test',key_protected=protect('fixture-only'))
+        with patch('harness.ai.requests.post',return_value=output) as post:
+            with self.assertRaisesRegex(Error,'余额不足') as exc:
+                self.a.chat([],config)
+            self.assertEqual(exc.exception.status,402)
+            self.assertNotIn('private gateway details',str(exc.exception))
+            post.assert_called_once()
+
     def test_saved_key_persists_and_overrides_env(self):
         key='fixture-saved-key'
         self.a.settings(dict(base_url='https://example.com/v1',model='test',api_key=key))

@@ -18,10 +18,10 @@ import Icon from './Icon';
 
 const workspaceLabels = {
   query: '智能问数',
-  dashboard: '自定义报表',
+  dashboard: '订阅看板',
   assets: '知识库',
   tasks: '查询记录',
-  promotions: '方法沉淀',
+  promotions: '知识沉淀',
   sources: '外部数据',
   settings: 'AI 配置',
   about: '关于工作台',

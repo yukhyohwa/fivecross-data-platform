@@ -23,6 +23,16 @@ def analysis_intent(question):
     return any(w in str(question) for w in ANALYSIS_WORDS)
 
 
+def starts_new_request(question, detected):
+    """A complete new scope supersedes the prior query unless it refers back to it."""
+    return (
+        len(detected['game']) == len(detected['version']) == 1
+        and bool(detected['category'])
+        and re.search(r'今[天日]|昨[天日]|[本这這上][周週]|本月|上月|最近|[过過]去|近\s*\d+|\d{1,2}\s*月|\d{4}-\d{2}-\d{2}',question) is not None
+        and not re.search(r'继[续續]|繼續|接[着著]|沿用|上一?[轮輪次]|[刚剛]才|按原口径|上述',question)
+    )
+
+
 def pending_clarification(run):
     value=run.get('clarification')
     if isinstance(value,dict):return value.get('message','')

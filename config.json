@@ -17,6 +17,25 @@
     ]
   },
   "provider_routes": [
+    {"game":"street_rivals","version":"jp","source":"thinkingdata","region":"global","project":"5","event_project":"5","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"kurokos_basketball","version":"jp","source":"thinkingdata","region":"global","project":"9","event_project":"9","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"kurokos_basketball","version":"tw","source":"thinkingdata","region":"global","project":"10","event_project":"10","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"kurokos_basketball","version":"kr","source":"thinkingdata","region":"global","project":"12","event_project":"12","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"slam_dunk","version":"tw","source":"thinkingdata","region":"global","project":"20","event_project":"20","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"slam_dunk","version":"gl","source":"thinkingdata","region":"global","project":"21","event_project":"21","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"slam_dunk","version":"kr","source":"thinkingdata","region":"global","project":"22","event_project":"22","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
+    {"game":"kochikame","version":"tw","source":"thinkingdata","region":"global","project":"25","event_project":"25","project_name":"烏龍_TC_TT","display_name":"乌龙派出所繁体","evidence":"AE overseas project.info.get and thinkingdata-events-validation/game/kochikame/config/tc.json; time_zone_enabled=false"},
+    {
+      "game": "slam_dunk",
+      "version": "cn",
+      "source": "odps",
+      "region": "china",
+      "project": "g13001230",
+      "product_id": "13002010",
+      "product_schema": "g13002010",
+      "product_table": "g13002010.daily_user_snapshot",
+      "evidence": "Validated partition read on g13002010.daily_user_snapshot; SQL Library DATA_SOURCES.md and sd_cn_contact.sql"
+    },
     {
       "game": "crayon_shinchan",
       "version": "kr",
@@ -82,9 +101,47 @@
       "label": "备份数据",
       "role": "backup",
       "root": "C:/Users/5xgames/Desktop/github/fivecross-aliyun-backup"
+    },
+    {
+      "id": "thinkingdata-events-validation",
+      "label": "埋点检验",
+      "role": "events",
+      "root": "C:/Users/5xgames/Desktop/github/thinkingdata-events-validation",
+      "games": {
+        "bleach": "bleach",
+        "jump": "jump_assemble",
+        "kochikame": "kochikame",
+        "kuroko": "kurokos_basketball",
+        "shinchan": "crayon_shinchan"
+      }
+    },
+    {
+      "id": "jumptc-weekly-report",
+      "label": "JUMP 繁体周报",
+      "role": "event-schedule",
+      "root": "C:/Users/5xgames/Desktop/github/jumptc-weekly-report",
+      "files": ["config/report.yaml"]
+    },
+    {
+      "id": "fivecross-forecast-models",
+      "label": "预测模型",
+      "role": "forecast-models",
+      "root": "C:/Users/5xgames/Desktop/github/fivecross-forecast-models",
+      "files": ["README.md", "docs/input-contracts.md", "data/README.md"]
     }
   ],
   "methodology_curation": "docs/methodology-curation.json",
+  "event_schedules": [
+    {
+      "title": "活动日程表",
+      "source": "jumptc-weekly-report",
+      "path": "config/report.yaml",
+      "game": "jump_assemble",
+      "version": "tw",
+      "data_source": "thinkingdata",
+      "provider_project": "23"
+    }
+  ],
   "knowledge_collections": [
     {
       "id": "__prerequisite_knowledge__",
@@ -112,6 +169,16 @@
         "README.md",
         "docs/acceptance-rules.md",
         "docs/architecture.md"
+      ]
+    },
+    {
+      "id": "__forecast_models__",
+      "label": "预测模型",
+      "source": "fivecross-forecast-models",
+      "documents": [
+        "README.md",
+        "docs/input-contracts.md",
+        "data/README.md"
       ]
     }
   ]

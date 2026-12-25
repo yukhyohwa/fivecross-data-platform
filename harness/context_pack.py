@@ -1,7 +1,8 @@
 """Bounded, auditable excerpts from managed knowledge, never client-supplied text."""
 import hashlib
 import re
-from .knowledge import load
+from pathlib import Path
+from .knowledge import load, provider_projects, query_terms, sha, version_variants
 from .routing import resolve
 
 ROLES = {
@@ -22,19 +23,37 @@ def assemble(store, evidence, route, check_text):
     references=[]; omitted=[]; budget=32000
     mapping=resolve(store.root,route) or {}
     expected=str(mapping.get('event_project',''))
+    task_terms=query_terms(str(route.get('question','')))
     words=WORDS.get(route.get('category'),())
-    def relevant(text):return sum(w in text.lower() for w in words)
+    def relevant(text):
+        hay=text.lower()
+        return sum(word in hay for word in words) + 4 * sum(term in hay for term in task_terms)
     # Reserve room for complete executable references before optional methods.
     for layer in ('database','sql','cases','methodology'):
-        layer_budget={'database':8000,'sql':12000,'cases':10000,'methodology':2000}[layer]
-        candidates=[canonical[(x['source'],x['sha256'])] for x in evidence.get('items',[])
+        layer_budget={'database':6000,'sql':10000,'cases':14000,'methodology':2000}[layer]
+        candidates=[(x,canonical[(x['source'],x['sha256'])]) for x in evidence.get('items',[])
                     if x.get('layer')==layer and (x.get('source'),x.get('sha256')) in canonical]
-        candidates.sort(key=lambda e:(e.get('version')!=route.get('version'),-relevant(e['source_path']+' '+e['text']),e['source_path']))
+        candidates.sort(key=lambda pair:(not pair[0].get('provider_project_match'),
+                    -(pair[0].get('relevance',0) + 2*relevant(pair[1]['source_path'])),
+                    pair[1].get('version') not in version_variants(route.get('version','')),
+                    pair[1]['source_path']))
         selected=0
-        for entry in candidates:
-            if selected >= {'database':4,'methodology':2,'cases':3,'sql':2}[layer]:break
+        for match_info, entry in candidates:
+            if selected >= {'database':4,'methodology':2,'cases':5,'sql':2}[layer]:break
+            try:
+                fresh=sha(Path(entry['source']).read_bytes())==entry.get('source_sha256',entry['sha256'])
+            except OSError:
+                fresh=False
+            if not fresh:
+                omitted.append(dict(path=entry['source_path'],reason='Source changed after indexing'));continue
             text=entry['text']; segments=[]
+            exact_project=bool(expected and provider_projects(text)=={expected})
+            is_schedule=entry.get('kind')=='event-schedule'
+            if is_schedule:
+                exact_project=bool(expected and entry['provider_project']==expected)
             if layer=='sql':
+                if entry.get('version') not in version_variants(route.get('version','')) and not exact_project:
+                    continue
                 if len(text)>18000 or len(text)>budget or len(text)>layer_budget:
                     omitted.append(dict(path=entry['source_path'],reason='Complete SQL exceeds context budget; never truncate executable SQL'));continue
                 if expected and any(n!=expected for n in re.findall(r'(?:v_event_|user_result_cluster_|\bdim_)(\d+)',text)):
@@ -47,16 +66,17 @@ def assemble(store, evidence, route, check_text):
                 for match in re.finditer(r'\S[\s\S]*?(?=\n\s*\n|\Z)',text):
                     paragraph=match.group()
                     if len(paragraph)>6000:continue
-                    if layer=='database' and expected:
-                        ids=re.findall(r'(?:v_event_|user_result_cluster_|\bdim_|App\s*)(\d+)',paragraph,re.I)
-                        if any(n!=expected for n in ids):continue
+                    if expected and layer in ('database','cases'):
+                        ids=provider_projects(paragraph) | set(re.findall(r'\bApp\s*(\d+)',paragraph,re.I))
+                        if ids - {expected}:continue
                     headings=re.findall(r'(?m)^#{1,6}\s+(.+)$',text[:match.start()])
                     paragraphs.append(dict(start=match.start(),end=match.end(),section=headings[-1] if headings else 'Introduction',text=paragraph))
-                ranked=sorted(paragraphs,key=lambda p:(-relevant(p['text']),p['start']))
+                ranked=sorted(paragraphs,key=lambda p:(-(relevant(p['text'])+relevant(p['section'])),p['start']))
                 used=0
+                excerpt_budget=4000 if is_schedule else {'database':2200,'cases':2800,'methodology':1000}[layer]
                 for p in ranked:
                     size=len(p['text'])+len(p.get('section',''))+5
-                    if used+size>min({'database':2200,'cases':2800,'methodology':1000}[layer],layer_budget,budget):continue
+                    if used+size>min(excerpt_budget,layer_budget,budget):continue
                     segments.append(p);used+=size
                 segments.sort(key=lambda p:p['start'])
             if not segments:continue
@@ -67,8 +87,13 @@ def assemble(store, evidence, route, check_text):
                 omitted.append(dict(path=entry['source_path'],reason='Context content filter rejected this reference'));continue
             for p in segments:
                 p['sha256']=hashlib.sha256(p.pop('text').encode('utf-8')).hexdigest()
+            role=ROLES[layer]
+            if is_schedule:
+                role = 'Scheduled game activity names, dates and configured IDs. Scope the date and activity filters to the matching event project. The schedule does not establish observed activity or live schema.'
+            if layer=='cases' and exact_project:
+                role += f' This case references verified event project {expected}; documented period mappings apply to this project and their stated windows.'
             references.append(dict(asset_id='',path=entry['source_path'],source=entry['source'],sha256=entry['sha256'],source_sha256=entry.get('source_sha256',entry['sha256']),content_sha256=entry['sha256'],
-                                   layer=layer,role=ROLES[layer],game=entry['game'],version=entry['version'],
+                                   layer=layer,role=role,game=entry['game'],version=entry['version'],provider_project=expected if exact_project else '',
                                    excerpted=layer!='sql',segments=segments,untrusted_definition=body))
             budget-=len(body);layer_budget-=len(body);selected+=1
     return references,dict(layers={layer:sum(r['layer']==layer for r in references) for layer in ROLES},

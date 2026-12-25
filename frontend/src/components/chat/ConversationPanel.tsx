@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {useStore} from '../../stores/useStore';
 import {api} from '../../services/api';
-import {resultMessage} from '../../services/conversation';
+import {resultMessage,runFailureMessage,waitForRun} from '../../services/conversation';
 import Icon from '../layout/Icon';
 import {RunResult} from '../query/ResultPanel';
 
@@ -13,6 +13,7 @@ const examples = [
 
 export default function ConversationPanel(){
  const s=useStore();const [text,setText]=useState('');
+ const [reconnecting,setReconnecting]=useState(false);
  const input=useRef<HTMLTextAreaElement>(null);
  const stream=useRef<HTMLDivElement>(null);
  const isNew=s.messages.length===1&&s.messages[0].id===1&&s.messages[0].kind==='system';
@@ -29,22 +30,26 @@ export default function ConversationPanel(){
   try{
    const started=await api.post('ai/ask',{mode:'nl',question,current_run_id:s.currentRunId});s.set({currentRunId:started.run_id});
    const r=started.route;
-   s.set({portfolioProjects:r?.report?r.projects?.length??0:null});
-   if(r?.inferred&&r.report){
-    s.add({kind:'evidence',text:`数数海外跨项目月报，正在分别查询 ${r.projects.length} 个数数项目并汇总。`});
+   s.set({comparisonTargets:r?.targets?.length??null});
+   if(r?.inferred&&r.targets){
+    s.add({kind:'evidence',text:`已识别 ${r.targets.length} 个查询目标，正在按各自的数据源和业务口径执行。`});
    }else if(r?.inferred){
     s.set({game:r.game,version:r.version,category:r.category,source:r.source,region:r.region,project:r.project,asset_id:r.asset_id||'',worksheet:r.worksheet||''});
     s.add({kind:'evidence',text:`已自动解析：${r.game} · ${r.version} · ${r.category} · ${r.source} · 项目 ${r.project}${r.worksheet?` · 工作表 ${r.worksheet}`:''}。正在检索并执行。`});
    }
-   let run=await api.run(started.run_id);const deadline=Date.now()+3650000;
-   while(!['completed','failed','needs_clarification'].includes(run.status||run.state)&&Date.now()<deadline){await new Promise(resolve=>setTimeout(resolve,1000));run=await api.run(started.run_id)}
+   const run=await waitForRun(started.run_id,setReconnecting);
+   if(!run||!['completed','failed','needs_clarification'].includes(run.status||run.state)){
+    s.add({kind:'system',text:`查询仍在运行，可在历史记录查看进度。运行编号：${started.run_id}`});
+    return;
+   }
    s.set({evidence:(run.used_references||[]).map((r:any)=>({...r,source_path:r.path})),...(run.sql?{sql:run.sql}:{})});
    if((run.status||run.state)==='needs_clarification')s.add({kind:'assistant',text:run.clarification?.message||'请补充查询范围，我会接着继续。'});
-   else if((run.status||run.state)==='failed')s.add({kind:'error',text:`查询在 ${run.stage||'执行'} 阶段失败：${run.error||'未知错误'}`});
-   else if((run.status||run.state)!=='completed')s.add({kind:'system',text:`查询仍在运行，可在历史记录查看进度。运行编号：${started.run_id}`});
+   else if((run.status||run.state)==='failed')s.add(run.comparison_summary?resultMessage(run):{kind:'error',text:runFailureMessage(run)});
    else{s.set({selectedRun:run.query_run_id||run.id});s.add(resultMessage(run))}
-   const history=await api.runs();s.set({runs:history.items||[]});
-  }catch(e:any){s.add({kind:'error',text:e.message})}finally{s.set({loading:false})}
+   void api.runs().then(history=>s.set({runs:history.items||[]})).catch(()=>{});
+  }catch(e:any){
+   s.add({kind:'error',text:e instanceof TypeError?'工作台连接中断，未收到请求回执。可在「查询记录」确认是否已提交。':e.message})
+  }finally{setReconnecting(false);s.set({loading:false})}
  };
  return <section className="panel chat-panel">
   <div className="section-title">
@@ -65,13 +70,13 @@ export default function ConversationPanel(){
    {s.messages.map(m=><article className={`message ${m.kind}`} key={m.id}>
     <b>{m.kind==='user'?'你':m.kind==='evidence'?'检索证据':'小五'}</b>
     <p>{m.text}</p>
-    {m.kind==='result'&&m.data?.runId&&<RunResult key={m.data.runId} id={m.data.runId} inline
+    {m.kind==='result'&&m.data?.runId&&<RunResult key={m.data.runId} id={m.data.runId} sourceRunId={m.data.sourceRunId} inline
      initialData={m.data.result} analysis={m.data.analysis} analysisError={m.data.analysisError}/>}
    </article>)}
    {showSelected&&<article className="message result">
     <b>运行结果</b><RunResult key={showSelected} id={showSelected} inline/>
    </article>}
-   {s.loading&&<p className="chat-progress"><span className="status-dot"/>正在处理问题…</p>}
+   {s.loading&&<p className="chat-progress" role="status"><span className="status-dot"/>{reconnecting?'连接中断，正在恢复查询状态…':'正在处理问题…'}</p>}
   </div>}
   <div className="composer">
    <textarea id="nl-question" ref={input} aria-label="输入问题" value={text} onChange={e=>setText(e.target.value)}

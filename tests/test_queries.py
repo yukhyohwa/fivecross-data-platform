@@ -136,6 +136,50 @@ class QueryTests(unittest.TestCase):
         (self.root/r['path']/'result.csv').write_text('tampered')
         with self.assertRaises(Error):self.q.preview(rid)
         with self.assertRaises(Error):self.q.promote(rid,fields)
+
+    def test_extract_review_and_publish_only_approved_knowledge(self):
+        from harness.curation import draft, stage
+        from harness.knowledge import browse, detail, search
+
+        run = self.completed(game='sample',version='tw',
+                             sql="SELECT category, SUM(amount) AS total FROM input WHERE category <> 'one-off-filter' GROUP BY 1")
+        self.q.save(dict(run, question='按类别比较收入', analysis={
+            'summary':'样例总额 9999', 'composition':[{'name':'a'}], 'caveats':['先核对日期覆盖。'],
+        }))
+        sql = draft(self.q,run['id'],'sql')
+        self.assertEqual(sql['text'],run['sql'])
+        with self.assertRaises(Error):
+            stage(self.q,run['id'],dict(kind='sql',title='写入测试',text='DELETE FROM input'))
+        candidate = stage(self.q,run['id'],dict(kind='sql',title='示例汇总',text=sql['text']))
+        self.assertEqual(candidate['state'],'draft')
+        self.assertEqual(browse(self.s,q='示例汇总')['total'],0)
+        self.s.review(candidate['id'],dict(state='approved',review_note='已核对示例 SQL 和来源。'))
+        self.assertEqual(browse(self.s,q='示例汇总')['total'],1)
+        entry = self.s.promotion_detail(candidate['id'])['knowledge']
+        self.assertEqual(detail(self.s,entry['id'])['run_id'],run['id'])
+        self.assertEqual(search(self.s,'sample','tw',source='local')[0]['title'],'示例汇总')
+
+        method_draft = draft(self.q,run['id'],'method')
+        evidence = method_draft['evidence']
+        self.assertEqual(evidence['file'],'rows.csv')
+        self.assertEqual(evidence['tables'],['input'])
+        self.assertEqual(evidence['dimensions'],['category'])
+        self.assertEqual(evidence['filters'],['category'])
+        self.assertEqual(evidence['aggregates'],['SUM(amount)'])
+        self.assertEqual(evidence['analysis']['summary'],'样例总额 9999')
+        text = method_draft['text']
+        self.assertIn('按类别比较收入',text)
+        self.assertIn('对齐分母与分组',text)
+        self.assertNotIn('样例总额 9999',text)
+        self.assertNotIn('one-off-filter',text)
+        method = stage(self.q,run['id'],dict(kind='method',title='示例方法',text=text))
+        self.assertEqual(browse(self.s,layer='reviewed-method')['total'],0)
+        self.s.review(method['id'],dict(state='rejected'))
+        self.assertEqual(browse(self.s,q='示例方法')['total'],0)
+        revised = stage(self.q,run['id'],dict(kind='method',title='示例方法',text=text+'\n\n核对日期。'))
+        self.s.review(revised['id'],dict(state='approved',review_note='已核对方法口径。'))
+        self.assertEqual(browse(self.s,q='示例方法',layer='cases')['total'],1)
+        self.assertEqual([item['title'] for item in browse(self.s,layer='reviewed-method')['items']],['示例方法'])
     def test_empty_and_failed_no_download(self):
         r=self.completed(sql='SELECT * FROM input WHERE amount<0');self.assertEqual(self.q.preview(r['id'])['total'],0)
         r=self.q.submit(dict(source='local',asset_id=self.assets['rows.csv'],sql='SELECT missing_column FROM input'))

@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import re
 from pathlib import Path
 import time
 import gzip
@@ -51,8 +52,11 @@ def public_sources(root):
     for route in routes:
         if route.get('source')=='thinkingdata' and route.get('region') in ('global','china'):
             region=route['region'];project=str(route['project'])
-            if not any(s['source']=='thinkingdata' and s['region']==region and s['project']==project for s in out):
-                out.append(dict(source='thinkingdata',adapter='cli',region=region,project=project,configured=cli_available[region]))
+            item = next((s for s in out if s['source']=='thinkingdata' and s['region']==region and s['project']==project), None)
+            if item is None:
+                item = dict(source='thinkingdata',adapter='cli',region=region,project=project,configured=cli_available[region])
+                out.append(item)
+            item.update({key: route[key] for key in ('game','version','project_name','display_name') if key in route})
     for region,suffix,ak in [('china','CN','CN'),('global','GLOBAL','OVERSEAS')]:
         project=e.get('ALIYUN_PROJECT_'+suffix,'')
         if project and not project.startswith('your_'):
@@ -99,6 +103,26 @@ def cli_status(root,region='global'):
     if region=='global':
         project_configured=project_configured or bool(e.get('THINKINGDATA_PROJECT_ID'))
     return {'adapter':'cli','region':region,'host':cli_host(root,e,region),'command':cmd,'available':bool(found),'authenticated':None,'project_configured':project_configured,'note':'Authentication is owned by AE CLI; no token is returned'}
+
+SQL_ERROR = re.compile(r"(?i)(cannot be resolved|mismatched|must be (a|an) |cannot be applied|not found|does not exist|type mismatch|unexpected parameters|expression .* must|line \d+:\d+|syntax error|ambiguous|invalid)")
+SECRET_LIKE = re.compile(r"(?i)(https?://|bearer\s|token|secret|password|api[_-]?key|access[_-]?key|authorization|sk-[\w-]{8,})")
+
+
+def remote_sql_reason(response):
+    """Return a bounded, secret-free Trino parse/type error from the remote run, or ''.
+
+    Only SQL-semantic failures qualify (column/type resolution etc.). Anything that
+    looks like a URL or credential is dropped; text is capped at 240 characters.
+    """
+    meta = (response or {}).get('meta') or {}
+    error = meta.get('error') or (response or {}).get('error') or {}
+    if str(error.get('code', '')) != 'QUERY_FAILED':
+        return ''
+    message = ' '.join(str(error.get('message', '')).split())
+    if not message or SECRET_LIKE.search(message) or not SQL_ERROR.search(message):
+        return ''
+    return message[:240]
+
 
 def thinkingdata_cli_query(store,run,e):
     """Run AE CLI with argv only and capture every artifact under this Harness run."""
@@ -148,6 +172,9 @@ def thinkingdata_cli_query(store,run,e):
             code=code if code.replace('_','').isalnum() and len(code)<100 else 'UNKNOWN'
             if code=='AE_CLI_VERSION_SYNCED':
                 raise Error('AE CLI and Skills have synced for this host. Submit the query again.')
+            reason=remote_sql_reason(response)
+            if reason:
+                raise Error('ThinkingData CLI request failed ('+code+'): '+reason)
             raise Error('ThinkingData CLI request failed ('+code+'); inspect the Harness run receipt')
         return response
     auth=call(['auth','status','--host',host]);
@@ -244,7 +271,12 @@ def cloud_query(store,run):
         return columns,rows,dict(engine='odps',instance_id=instance.id)
     if run['source']=='hologres':
         import psycopg2
-        conn=psycopg2.connect(host=e['HOLO_HOST_'+suffix],port=int(e.get('HOLO_PORT_'+suffix,'80')),dbname=run['project'],user=e.get('ALI_USER_'+suffix,key),password=e.get('ALI_PASS_'+suffix,secret),connect_timeout=10,sslmode='require',options='-c default_transaction_read_only=on -c statement_timeout=120000')
+        try:
+            conn=psycopg2.connect(host=e['HOLO_HOST_'+suffix],port=int(e.get('HOLO_PORT_'+suffix,'80')),dbname=run['project'],user=e.get('ALI_USER_'+suffix,key),password=e.get('ALI_PASS_'+suffix,secret),connect_timeout=10,sslmode='require',options='-c default_transaction_read_only=on -c statement_timeout=120000')
+        except psycopg2.OperationalError as exc:
+            if 'server does not support SSL' in str(exc):
+                raise Error('Hologres 实例拒绝 TLS 连接，需要启用实例的 SSL 传输并使用对应连接地址。') from exc
+            raise
         try:
             conn.set_session(readonly=True)
             with conn.cursor() as cur:

@@ -86,8 +86,15 @@ class SkillLibrary:
             snapshots.append(snapshot)
         return snapshots
 
-    def context(self):
-        selected = self._selected()
+    def context(self, question='', skill_ids=None):
+        if skill_ids is not None:
+            if not isinstance(skill_ids,list) or not all(valid_name(name) for name in skill_ids):
+                raise Error('请通过技能目录名称指定技能')
+            selected = list(dict.fromkeys(skill_ids))
+        else:
+            named = [name for name in self._catalog()
+                     if re.search(r'(?<![a-z0-9-])'+re.escape(name)+r'(?![a-z0-9-])',question,re.I)]
+            selected = named or self._selected()
         return self._context(selected) if selected else []
 
     def select(self, selected):

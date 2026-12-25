@@ -86,6 +86,10 @@ class Dashboards:
         )
         if exec_run.get('portfolio'):
             obj['portfolio'] = True
+        if exec_run.get('comparison_results'):
+            obj['comparison'] = True
+            obj['targets'] = [{key: target[key] for key in ('game','version','edition','source','asset_id','worksheet','sqlite_table')
+                               if target.get(key)} for target in exec_run.get('route',{}).get('targets',[])]
         obj['next_run_at'] = _next_daily(obj['refresh']['time']) if obj['refresh']['mode'] == 'daily' else None
         return self.store.save('dashboard', obj)
 
@@ -160,8 +164,12 @@ class Dashboards:
             w = self.get(wid)
             if self._busy(w):
                 raise Error('A refresh is already running for this board card', 409)
-            if w.get('portfolio'):
-                rid = self.queries.submit_portfolio(w['question'], w['title'])['id']
+            if w.get('comparison') or w.get('portfolio'):
+                request = dict(mode='nl', question=w['question'])
+                if w.get('targets'):
+                    request['targets'] = w['targets']
+                started = self.ai.auto_query(request)
+                rid = started['run_id']
             elif w['refresh']['strategy'] == 'ai' and w.get('question'):
                 started = self.ai.auto_query(dict(mode='nl', question=w['question'], **{k: v for k, v in w['route'].items() if v}))
                 rid = started['run_id']
@@ -183,6 +191,8 @@ class Dashboards:
             return dict(state=state, error=exec_run.get('error') or run.get('error'), run_id=exec_run['id'])
         out = self.queries.preview(exec_run['id'])
         out.update(state='completed', run_id=exec_run['id'], finished_at=exec_run.get('finished_at'), title=w['title'], viz=w['viz'])
+        out['analysis'] = exec_run.get('analysis') or run.get('analysis')
+        out['analysis_pending'] = run['id'] != exec_run['id'] and (run.get('state') or run.get('status')) in ('queued','running')
         return out
 
     def tick(self):

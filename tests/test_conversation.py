@@ -59,6 +59,18 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(follow['route']['inferred'])
         self.assertEqual((follow['route']['game'],follow['route']['version'],follow['route']['category']),('crayon_shinchan','kr','payment'))
 
+    def test_new_scoped_question_does_not_reuse_historical_comparison(self):
+        previous='韩国蜡笔小新历次活动收入对比'
+        self.s.save('run',dict(id='prior-comparison',question=previous,status='completed',state='completed',
+                              route={**self.request},dialogue=[dict(role='user',content=previous)]))
+        question='韩国蜡笔小新本周限时 Gacha 参与分析，活动日程表有排期'
+        with patch('harness.ai.threading.Thread'):
+            started=self.a.auto_query({'question':question,'current_run_id':'prior-comparison'})
+        run=self.s.record(started['run_id'],'run')
+        self.assertEqual(run['question'],question)
+        self.assertEqual(run['dialogue'],[dict(role='user',content=question)])
+        self.assertEqual(run['route']['category'],'event')
+
     def test_legacy_failed_clarification_can_be_resumed(self):
         prior=dict(id='legacy',question=self.request['question'],route=self.request,status='failed',state='failed',error='AI clarification: 确认2026年11月和USD吗？')
         self.s.save('run',prior)
