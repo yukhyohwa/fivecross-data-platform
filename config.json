@@ -145,6 +145,12 @@
   ],
   "knowledge_collections": [
     {
+      "id": "__metric_library__",
+      "label": "指标库",
+      "source": "sql-library",
+      "documents": ["metrics/README.md"]
+    },
+    {
       "id": "__prerequisite_knowledge__",
       "label": "前置知识库",
       "root": "knowledge/prerequisite",

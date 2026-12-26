@@ -6,9 +6,10 @@ import {projectNameOf as nameOf} from '../../services/projectNames';
 const methodLayer='reviewed-method';
 const trackingLayer='tracking';
 const scheduleLayer='event-schedule';
-const labels:Record<string,string>={database:'游戏知识库',methodology:'泛知识与方法论',cases:'分析案例',sql:'参考 SQL',tracking:'埋点文档',[scheduleLayer]:'活动日程表',[methodLayer]:'分析方法'};
+const metricsLayer='metrics';
+const labels:Record<string,string>={database:'游戏知识库',methodology:'泛知识与方法论',cases:'分析案例',sql:'参考 SQL',tracking:'埋点文档',[scheduleLayer]:'活动日程表',[metricsLayer]:'指标库',[methodLayer]:'分析方法'};
 const isTracking=(asset:any)=>asset.kind==='tracking-document'||asset.knowledge_category===trackingLayer;
-const labelOf=(asset:any)=>labels[isTracking(asset)?trackingLayer:[methodLayer,scheduleLayer].includes(asset.kind)?asset.kind:asset.layer]||'资料';
+const labelOf=(asset:any)=>labels[isTracking(asset)?trackingLayer:asset.knowledge_category===metricsLayer?metricsLayer:[methodLayer,scheduleLayer].includes(asset.kind)?asset.kind:asset.layer]||'资料';
 type SourceCategory={id:string;label:string;total:number};
 const illustratedGames = new Set([
   'bleach', 'captain_tsubasa', 'crayon_shinchan', 'jump_assemble', 'kochikame', 'kurokos_basketball',
@@ -75,7 +76,17 @@ export default function AssetCatalog(){
     setPreview(null);setLoading(true);setError('');
     try{
       const params=new URLSearchParams({q:query,layer:l,game:g,engine:source,limit:String(limit),offset:String(next)});
-      const result=await api.get(`knowledge?${params}`);
+      let result=await api.get(`knowledge?${params}`);
+      if(l===metricsLayer&&!result.total){
+        // Older local servers can read new index files but lack the metrics filter.
+        const cards=new URLSearchParams({q:'/metrics/',layer:'database',game:g,engine:source,limit:'200'});
+        const list=await api.get(`knowledge?${cards}`);
+        const overview=g||source?[]:(await api.get('knowledge?game=__metric_library__')).items;
+        const needle=query.trim().toLowerCase();
+        const items=[...overview,...list.items].filter(item=>
+          `${item.title||''} ${item.collection_label||''} ${item.source_path}`.toLowerCase().includes(needle));
+        result={items:items.slice(next,next+limit),total:items.length};
+      }
       if(requestId===request.current){setData(result);setOffset(next)}
     }catch(e:any){if(requestId===request.current)setError(e.message)}
     finally{if(requestId===request.current)setLoading(false)}
@@ -99,7 +110,8 @@ export default function AssetCatalog(){
     (groups[key]??=[]).push(a);return groups;
   },{});
   const allMethods=!game&&!engine&&layer===methodLayer;
-  const row=(a:any)=><div className="asset-row" key={a.id}>{a.kind!==scheduleLayer&&<b>{allMethods?nameOf(a.game):labelOf(a)}</b>}<button onClick={()=>open(a.id)}>{a.title||a.source_path}</button><small>{a.version==='unversioned'?'':a.version}</small></div>;
+  const allMetrics=!game&&!engine&&layer===metricsLayer;
+  const row=(a:any)=><div className="asset-row" key={a.id}>{a.kind!==scheduleLayer&&<b>{allMethods?nameOf(a.game):allMetrics&&a.kind==='metric-definition'?nameOf(a.game):labelOf(a)}</b>}<button onClick={()=>open(a.id)}>{a.title||a.source_path}</button><small>{allMetrics?sources.find(source=>source.id===a.data_source)?.label:a.version==='unversioned'?'':a.version}</small></div>;
   const projectName=(p:any)=>p.label||nameOf(p.game);
   const matching=projects.filter(p=>`${p.game} ${projectName(p)}`.toLowerCase().includes(projectSearch.trim().toLowerCase()));
   const projectCards=(items:any[])=><div className="catalog-card-grid">{items.map(p=>{
@@ -111,11 +123,12 @@ export default function AssetCatalog(){
   const games=matching.filter(p=>!p.game.startsWith('__'));
   const shared=matching.filter(p=>p.game.startsWith('__'));
   const relatedProjects: string[] = projects.find(p=>p.game===game)?.related_projects || [];
-  if(!game&&!engine&&!allMethods)return <section className="catalog">
+  if(!game&&!engine&&!allMethods&&!allMetrics)return <section className="catalog">
     <div className="section-title"><h1>知识库</h1><span>{projects.reduce((n,p)=>n+p.total,0)} 项资料</span></div>
     <div className="toolbar catalog-shortcuts">
       {projects.length>0&&<input className="project-search" aria-label="搜索项目" value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="搜索游戏或资料库名称"/>}
       <button onClick={()=>openCategory('','',methodLayer)}>分析方法</button>
+      <button onClick={()=>openCategory('','',metricsLayer)}>指标库</button>
     </div>
     {error&&<p role="alert">{error}</p>}
     {loadingProjects?<p role="status" className="muted">正在读取项目…</p>:
@@ -138,12 +151,12 @@ export default function AssetCatalog(){
     </section>}
   </section>;
   return <section className="catalog">
-    <div className="section-title">{game?<Avatar g={game}/>:engine&&<SourceAvatar source={engine}/>}<h1>{allMethods?labels[methodLayer]:game?projectName(projects.find(p=>p.game===game)||{game}):sources.find(s=>s.id===engine)?.label}</h1><span>{data.total} 项资料</span><button onClick={back}>← 知识库</button></div>
+    <div className="section-title">{game?<Avatar g={game}/>:engine&&<SourceAvatar source={engine}/>}<h1>{allMethods||allMetrics?labels[layer]:game?projectName(projects.find(p=>p.game===game)||{game}):sources.find(s=>s.id===engine)?.label}</h1><span>{data.total} 项资料</span><button onClick={back}>← 知识库</button></div>
     {relatedProjects.length>0&&<div className="toolbar"><b>涉及项目</b>{relatedProjects.map(project=>
       <button key={project} onClick={()=>openCategory(project)}>{nameOf(project)}</button>)}</div>}
     <div className="toolbar catalog-toolbar">
       <input aria-label="搜索资料" value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')load(0)}} placeholder="搜索路径、业务口径或方法论"/>
-      {!allMethods&&<select aria-label="资料分类" value={layer} onChange={e=>{setLayer(e.target.value);load(0,game,e.target.value)}}><option value="">全部分类</option>{Object.entries(labels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}
+      {!allMethods&&!allMetrics&&<select aria-label="资料分类" value={layer} onChange={e=>{setLayer(e.target.value);load(0,game,e.target.value)}}><option value="">全部分类</option>{Object.entries(labels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}
       {game&&<select aria-label="数据源" value={engine} onChange={e=>{setEngine(e.target.value);load(0,game,layer,q,e.target.value)}}><option value="">全部数据源</option>{sources.map(source=><option key={source.id} value={source.id}>{source.label}</option>)}</select>}
       <button onClick={()=>load(0)}>搜索</button>
       <button aria-pressed={mode==='list'} className={mode==='list'?'active':''} onClick={()=>setMode('list')}>列表</button>

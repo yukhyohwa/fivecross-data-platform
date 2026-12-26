@@ -33,7 +33,10 @@ def assemble(store, evidence, route, check_text):
         layer_budget={'database':6000,'sql':10000,'cases':14000,'methodology':2000}[layer]
         candidates=[(x,canonical[(x['source'],x['sha256'])]) for x in evidence.get('items',[])
                     if x.get('layer')==layer and (x.get('source'),x.get('sha256')) in canonical]
-        candidates.sort(key=lambda pair:(not pair[0].get('provider_project_match'),
+        candidates.sort(key=lambda pair:(not (pair[1].get('kind')=='metric-definition'
+                    and pair[1]['game']==route.get('game')
+                    and pair[1]['version'] in version_variants(route.get('version',''))),
+                    not pair[0].get('provider_project_match'),
                     -(pair[0].get('relevance',0) + 2*relevant(pair[1]['source_path'])),
                     pair[1].get('version') not in version_variants(route.get('version','')),
                     pair[1]['source_path']))
@@ -49,8 +52,9 @@ def assemble(store, evidence, route, check_text):
             text=entry['text']; segments=[]
             exact_project=bool(expected and provider_projects(text)=={expected})
             is_schedule=entry.get('kind')=='event-schedule'
-            if is_schedule:
-                exact_project=bool(expected and entry['provider_project']==expected)
+            is_metric=entry.get('kind')=='metric-definition'
+            if is_schedule or is_metric:
+                exact_project=bool(expected and entry.get('provider_project')==expected)
             if layer=='sql':
                 if entry.get('version') not in version_variants(route.get('version','')) and not exact_project:
                     continue
@@ -66,7 +70,7 @@ def assemble(store, evidence, route, check_text):
                 for match in re.finditer(r'\S[\s\S]*?(?=\n\s*\n|\Z)',text):
                     paragraph=match.group()
                     if len(paragraph)>6000:continue
-                    if expected and layer in ('database','cases'):
+                    if expected and layer in ('database','cases') and not (is_metric and exact_project):
                         ids=provider_projects(paragraph) | set(re.findall(r'\bApp\s*(\d+)',paragraph,re.I))
                         if ids - {expected}:continue
                     headings=re.findall(r'(?m)^#{1,6}\s+(.+)$',text[:match.start()])
@@ -90,6 +94,8 @@ def assemble(store, evidence, route, check_text):
             role=ROLES[layer]
             if is_schedule:
                 role = 'Scheduled game activity names, dates and configured IDs. Scope the date and activity filters to the matching event project. The schedule does not establish observed activity or live schema.'
+            if is_metric:
+                role = 'Curated metric definitions for this game, version and data source. Honor all stated evidence and historical limits. Use matching SQL or schema evidence for fields and report unverified definitions as gaps.'
             if layer=='cases' and exact_project:
                 role += f' This case references verified event project {expected}; documented period mappings apply to this project and their stated windows.'
             references.append(dict(asset_id='',path=entry['source_path'],source=entry['source'],sha256=entry['sha256'],source_sha256=entry.get('source_sha256',entry['sha256']),content_sha256=entry['sha256'],

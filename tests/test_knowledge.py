@@ -4,6 +4,47 @@ from harness.core import Error, Store
 import harness.knowledge as k
 
 class KnowledgeTests(unittest.TestCase):
+    def test_metric_cards_browse_and_feed_only_the_matching_route(self):
+        from harness.context_pack import assemble
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td, patch.object(k, 'BASE', Path(td)):
+            root = Path(td)
+            sql_root = root/'fivecross-sql-lib'
+            (sql_root/'metrics').mkdir(parents=True)
+            (sql_root/'metrics/README.md').write_text('# 指标库', encoding='utf-8')
+            (root/'config.json').write_text(json.dumps({
+                'sources': [{'id':'sql', 'role':'sql-library', 'root':str(sql_root), 'label':'SQL'}],
+                'knowledge_scope': {'games':['sample']},
+                'knowledge_collections': [{'id':'__metric_library__', 'label':'指标库', 'source':'sql',
+                                           'documents':['metrics/README.md']}],
+            }), encoding='utf-8')
+            card = sql_root/'games/sample/metrics/tw/trino/README.md'
+            for version, engine, text in (
+                ('tw', 'trino', '- 适用范围：数数海外 · 项目 25\n\nlogin test metric'),
+                ('tw', 'maxcompute', '- 适用范围：阿里云海外\n\nKPI from MaxCompute'),
+                ('kr', 'trino', '- 适用范围：数数海外 · 项目 24\n\nDifferent event'),
+            ):
+                path = sql_root/f'games/sample/metrics/{version}/{engine}/README.md'
+                path.parent.mkdir(parents=True)
+                path.write_text('# 指标口径\n\n'+text, encoding='utf-8')
+            store = Store(root)
+            k.build(store)
+            self.assertEqual(k.browse(store, layer='metrics')['total'], 4)
+            self.assertEqual(k.browse(store, layer='metrics')['items'][0]['kind'], 'metric-library')
+            self.assertEqual(k.browse(store, game='sample', layer='metrics', engine='odps')['total'], 1)
+            scoped = k.search(store, 'sample', 'tc', source='thinkingdata', project='25')
+            self.assertEqual([e['source_path'] for e in scoped], [card.relative_to(sql_root).as_posix()])
+            self.assertEqual(k.search(store, 'sample', 'tw', source='thinkingdata', project='24'), [])
+            with patch('harness.context_pack.resolve', return_value={'event_project':'25'}):
+                refs, _ = assemble(store, {'items':scoped},
+                                   {'game':'sample','version':'tw','source':'thinkingdata'}, lambda _: None)
+            self.assertIn('login test metric', refs[0]['untrusted_definition'])
+            self.assertEqual(refs[0]['provider_project'], '25')
+            card.write_text('# 更新后的口径\n\n- 适用范围：数数海外 · 项目 25', encoding='utf-8')
+            k.build(store)
+            self.assertEqual(k.browse(store, game='sample', layer='metrics', q='更新后的口径')['total'], 1)
+
     def test_event_schedule_is_visible_and_retrieved_for_its_own_provider_project(self):
         from harness.context_pack import assemble
         from harness.retrieval import Retrieval

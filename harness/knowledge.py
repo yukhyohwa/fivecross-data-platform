@@ -19,6 +19,8 @@ ENGINE_MARKERS = {
     'local': r'\b(?:duckdb|sqlite|local)\b|本地备份',
 }
 
+METRIC_ENGINES = {'trino':'thinkingdata', 'maxcompute':'odps', 'hologres':'hologres', 'local':'local'}
+
 
 def data_source(entry):
     if entry.get('data_source'):
@@ -106,7 +108,22 @@ def build(store):
     for p in [sql/'README.md',sql/'DATA_SOURCES.md']:
         if p.is_file(): add('database',p,p.relative_to(sql).as_posix(),kind='game-knowledge-readme',knowledge_category='game_knowledge',game='__shared__',version='unversioned')
     for p in sql.glob('games/**/README.md'):
-        if permitted(p.relative_to(sql)):add('database',p,p.relative_to(sql).as_posix(),kind='game-knowledge-readme',knowledge_category='game_knowledge',game=_game(p.relative_to(sql)))
+        rel = p.relative_to(sql)
+        if len(rel.parts) == 6 and rel.parts[2] == 'metrics' and rel.parts[4] in METRIC_ENGINES:
+            # Metric cards are curated separately from the executable SQL game allowlist.
+            game, version, engine = rel.parts[1], rel.parts[3], rel.parts[4]
+            if not re.fullmatch(r'[a-z0-9_]+', game) or not re.fullmatch(r'[a-z0-9_]+', version):
+                continue
+            raw = _read(p)
+            content = raw.decode('utf-8-sig')
+            title = content.splitlines()[0].removeprefix('# ') if content else p.name
+            project = re.search(r'(?m)^- 适用范围：数数[^\n]*项目 (\d+)\b', content)
+            add('database', p, rel.as_posix(), content, kind='metric-definition',
+                knowledge_category='metrics', title=title, game=game, version=version,
+                data_source=METRIC_ENGINES[engine], provider_project=project[1] if project else '',
+                source_sha256=sha(raw))
+        elif permitted(rel):
+            add('database',p,rel.as_posix(),kind='game-knowledge-readme',knowledge_category='game_knowledge',game=_game(rel))
     for p in sql.glob('games/**/GAME_LOGIC_RULES.md'):
         rel=p.relative_to(sql)
         if rel.as_posix()=='games/GAME_LOGIC_RULES.md':
@@ -142,9 +159,14 @@ def build(store):
         for rel in collection['documents']:
             if Path(rel).suffix.lower() != '.md':
                 raise Error('Knowledge collections accept Markdown documents only')
+            metric_overview = collection['id'] == '__metric_library__'
+            if metric_overview and not safe_path(base, rel, False).is_file():
+                continue
             text = safe_bytes(base, rel).decode('utf-8')
             add('methodology', base / rel, Path(rel).as_posix(), text,
-                kind='reference-document', knowledge_category='general_knowledge',
+                kind='metric-library' if metric_overview else 'reference-document',
+                knowledge_category='metrics' if metric_overview else 'general_knowledge',
+                **({'title':'指标库 · 通用定义与索引'} if metric_overview else {}),
                 game=collection['id'], version='unversioned', collection_label=collection['label'],
                 related_projects=source.get('related_projects', []))
     for schedule in config.get('event_schedules', []):
@@ -262,14 +284,14 @@ def projects(store):
         if engine in counts:
             counts[engine] += 1
         g=e.get('game','unknown')
-        a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('event-schedule','database','methodology','cases','sql','tracking')}))
+        a=agg.setdefault(g,dict(game=g,total=0,by_layer={l:0 for l in ('event-schedule','metrics','database','methodology','cases','sql','tracking')}))
         if e.get('collection_label'):
             a['label'] = e['collection_label']
         if e.get('related_projects'):
             a['related_projects'] = e['related_projects']
         a['total']+=1
         category = e.get('knowledge_category')
-        if category not in ('tracking','event-schedule'):
+        if category not in ('tracking','event-schedule','metrics'):
             category = e['layer']
         if category in a['by_layer']:a['by_layer'][category]+=1
     items=[agg[g] for g in sorted(agg,key=lambda g:(g.startswith('__'),g))]
@@ -313,7 +335,7 @@ def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
         if layer == 'reviewed-method':
             if e.get('kind') != layer:
                 continue
-        elif layer in ('tracking','event-schedule'):
+        elif layer in ('tracking','event-schedule','metrics'):
             if e.get('knowledge_category') != layer:
                 continue
         elif layer and e['layer'] != layer:
@@ -324,7 +346,7 @@ def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
         if q and q.lower() not in (e.get('collection_label','')+' '+e.get('title','')+' '+e['source_path']+' '+e['text']).lower():continue
         selected.append({**{k:v for k,v in e.items() if k not in ('text','stored_path','table')},
                          'data_source':source,'id':sha((e['source']+'\0'+e['sha256']).encode())})
-    selected.sort(key=lambda e:(bool(game and e.get('kind')!='event-schedule'),e['layer'],e['game'],e['source_path']))
+    selected.sort(key=lambda e:(e.get('kind')!='metric-library',bool(game and e.get('kind') not in ('event-schedule','metric-definition')),e['layer'],e['game'],e['source_path']))
     return dict(items=selected[offset:offset+limit],total=len(selected),limit=limit,offset=offset)
 
 def _lookup(store,entry_id):
@@ -409,6 +431,11 @@ def search(store, game='', version='', category='', keywords='', source='', proj
             continue
         body = e.get('text','')
         projects = provider_projects(body) if e['layer'] in ('cases','sql') else set()
+        is_metric = e.get('kind') == 'metric-definition'
+        if is_metric:
+            if source and engine != source:
+                continue
+            projects = {e['provider_project']} if e.get('provider_project') else set()
         if e.get('kind') == 'event-schedule':
             if source and engine != source:
                 continue
@@ -444,4 +471,5 @@ def search(store, game='', version='', category='', keywords='', source='', proj
                  provider_project_match=bool(project and projects=={project}))
         out.append(x)
     order={'database':0,'methodology':1,'cases':2,'sql':3}
-    return sorted(out,key=lambda x:(order[x['layer']],not x['provider_project_match'],-x['relevance'],x['source_path']))
+    return sorted(out,key=lambda x:(order[x['layer']],not (game and version and x.get('kind')=='metric-definition'),
+                                   not x['provider_project_match'],-x['relevance'],x['source_path']))
