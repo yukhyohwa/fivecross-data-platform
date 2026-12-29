@@ -1,6 +1,6 @@
 """Managed four-layer knowledge index. External trees are read-only inputs."""
 from __future__ import annotations
-import hashlib, json, re
+import hashlib, json, os, re, tempfile
 from pathlib import Path
 from .core import Error, now, safe_bytes, safe_path
 
@@ -18,7 +18,6 @@ ENGINE_MARKERS = {
     'thinkingdata': r'\b(?:trino|thinkingdata|v_event_\d+)\b|数数',
     'local': r'\b(?:duckdb|sqlite|local)\b|本地备份',
 }
-
 METRIC_ENGINES = {'trino':'thinkingdata', 'maxcompute':'odps', 'hologres':'hologres', 'local':'local'}
 
 
@@ -50,7 +49,7 @@ def _game(path):
     return parts[1] if len(parts)>1 and parts[0]=='games' else (parts[0] if parts else 'unknown')
 def _version(path):
     s=path.as_posix().lower()
-    for v in ('gl','tc','kr','cn','tw','jp','sg','global','overseas'):
+    for v in ('gl','tc','kr','cn','tw','jp','sg','sea','global','overseas'):
         if re.search(r'(^|[_/.-])'+re.escape(v)+r'([_/.-]|$)',s): return v
     return 'unversioned'
 
@@ -78,7 +77,21 @@ def sanitize_method(text):
 def _entry(layer, source, rel, data, **meta):
     return dict(layer=layer,source=source,source_path=rel,sha256=sha(data),bytes=len(data),text=data.decode('utf-8-sig',errors='replace'),**meta)
 
-def build(store):
+def _publish_json(path, value):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def source_root(store, role, default):
+    return next((store.root / source['root'] for source in store.sources if source.get('role') == role), default)
+
+
+def build(store, source_signature=None):
     root=store.local('.harness/knowledge'); root.mkdir(parents=True,exist_ok=True)
     for layer in ('database','methodology','cases','sql'):
         store.local('.harness/knowledge/'+layer).mkdir(parents=True,exist_ok=True)
@@ -86,27 +99,35 @@ def build(store):
     config_path=store.root/'config.json'
     config=json.loads(config_path.read_text(encoding='utf-8')) if config_path.is_file() else {}
     scope=config.get('knowledge_scope',{})
-    curation_path=config.get('methodology_curation')
-    curation={}
-    if curation_path:
-        curation={e['filename']:e for e in json.loads(store.local(curation_path).read_text(encoding='utf-8')).get('entries',[])}
     allowed=set(scope.get('games',[]))
-    sql=BASE/'fivecross-sql-lib'
+    sql=source_root(store,'sql-library',BASE/'fivecross-sql-lib')
     if not allowed:
         allowed={p.parent.name for p in sql.glob('games/*/GAME_LOGIC_RULES.md')}
     def permitted(rel):return _game(Path(rel)) in allowed
     def add(layer,p,rel,content=None,**meta):
+        file_stat=p.stat()
+        meta.update(source_mtime_ns=file_stat.st_mtime_ns,source_size=file_stat.st_size)
         raw=_read(p) if content is None else content.encode('utf-8')
         relp=Path(rel); game=meta.pop('game',_game(relp)); version=meta.pop('version',_version(relp))
         fname=sha(raw)[:16]+'_'+p.name
         dest=store.local('.harness/knowledge/'+layer+'/'+game+'/'+fname); dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(raw)
         entries.append(_entry(layer,str(p),rel,raw,game=game,version=version,stored_path=str(dest).replace('\\\\?\\\\','').replace(str(store.root)+'\\\\','').replace('\\\\','/'),**meta))
-    cli=BASE/'thinkingdata-cli'; sql=BASE/'fivecross-sql-lib'
     # Game knowledge: SQL-library routing docs, root README/data-source map,
     # and direct per-game README/rules. These are business/database evidence,
     # not executable SQL.
     for p in [sql/'README.md',sql/'DATA_SOURCES.md']:
-        if p.is_file(): add('database',p,p.relative_to(sql).as_posix(),kind='game-knowledge-readme',knowledge_category='game_knowledge',game='__shared__',version='unversioned')
+        if not p.is_file():continue
+        raw=_read(p); text=raw.decode('utf-8-sig')
+        if '内容统一维护在 [根 README' in text:continue
+        text=text.split('<!-- metric-index -->',1)[0].rstrip()
+        add('database',p,p.relative_to(sql).as_posix(),text,source_sha256=sha(raw),kind='game-knowledge-readme',knowledge_category='game_knowledge',game='__shared__',version='unversioned')
+    def add_metric(p, rel, raw, content, game, version, engine):
+        title=next((line.strip('*') for line in content.splitlines() if line.startswith('**指标口径')),None)
+        title=title or content.splitlines()[0].removeprefix('# ')
+        project=re.search(r'(?m)^- 适用范围：数数[^\n]*项目 (\d+)\b',content)
+        add('database',p,rel,content,kind='metric-definition',knowledge_category='metrics',
+            title=title,game=game,version=version,data_source=METRIC_ENGINES[engine],
+            provider_project=project[1] if project else '',source_sha256=sha(raw))
     for p in sql.glob('games/**/README.md'):
         rel = p.relative_to(sql)
         if len(rel.parts) == 6 and rel.parts[2] == 'metrics' and rel.parts[4] in METRIC_ENGINES:
@@ -116,19 +137,24 @@ def build(store):
                 continue
             raw = _read(p)
             content = raw.decode('utf-8-sig')
-            title = content.splitlines()[0].removeprefix('# ') if content else p.name
-            project = re.search(r'(?m)^- 适用范围：数数[^\n]*项目 (\d+)\b', content)
-            add('database', p, rel.as_posix(), content, kind='metric-definition',
-                knowledge_category='metrics', title=title, game=game, version=version,
-                data_source=METRIC_ENGINES[engine], provider_project=project[1] if project else '',
-                source_sha256=sha(raw))
+            if content and '内容统一维护在 [游戏数据逻辑规则]' not in content:
+                add_metric(p,rel.as_posix(),raw,content,game,version,engine)
         elif permitted(rel):
             add('database',p,rel.as_posix(),kind='game-knowledge-readme',knowledge_category='game_knowledge',game=_game(rel))
     for p in sql.glob('games/**/GAME_LOGIC_RULES.md'):
         rel=p.relative_to(sql)
+        raw=_read(p); text=raw.decode('utf-8-sig')
+        if '内容统一维护在 [根 README' in text:continue
+        cards=list(re.finditer(r'<!-- metric:([a-z0-9_]+):([a-z0-9_]+) -->\s*(.*?)\s*<!-- /metric -->',text,re.S))
+        for card in cards:
+            version,engine,content=card.groups()
+            if engine in METRIC_ENGINES:
+                add_metric(p,rel.as_posix()+f'#指标口径-{version}-{engine}',raw,content,_game(rel),version,engine)
         if rel.as_posix()=='games/GAME_LOGIC_RULES.md':
             add('database',p,rel.as_posix(),kind='game-logic',knowledge_category='game_knowledge',game='__shared__')
-        elif permitted(rel):add('database',p,rel.as_posix(),kind='game-logic',knowledge_category='game_knowledge',game=_game(rel))
+        elif permitted(rel):
+            add('database',p,rel.as_posix(),text.split('<!-- metric:',1)[0].rstrip(),source_sha256=sha(raw),
+                kind='game-logic',knowledge_category='game_knowledge',game=_game(rel))
     for p in store.root.glob('knowledge/games/*/*/*.md'):
         rel = p.relative_to(store.root)
         game, version = rel.parts[2:4]
@@ -145,30 +171,34 @@ def build(store):
                 # cases are indexed separately from fivecross-analysis-cases.
                 if p.name.startswith('fivecross_'):
                     continue
-                reviewed=curation.get(p.name)
-                if curation_path and not reviewed:continue
-                if reviewed and reviewed['source_sha256']!=sha(_read(p)):raise Error('Methodology source changed; review its business summary before sync: '+p.name,409)
-                text=reviewed['text'] if reviewed else sanitize_method(p.read_text(encoding='utf-8-sig'))
-                if text: add('methodology',p,str(p.relative_to(BASE)).replace('\\','/'),text,kind='business-method',knowledge_category='general_knowledge',game='__generic__',version='unversioned',architecture_agnostic=True,source_sha256=sha(_read(p)),reviewed=bool(reviewed))
+                text=sanitize_method(p.read_text(encoding='utf-8-sig'))
+                if text: add('methodology',p,str(p.relative_to(BASE)).replace('\\','/'),text,kind='business-method',knowledge_category='general_knowledge',game='__generic__',version='unversioned',architecture_agnostic=True,source_sha256=sha(_read(p)))
     # Reference collections use an explicit document list and their own browse group.
     for collection in config.get('knowledge_collections', []):
         source = store.source(collection['source']) if collection.get('source') else {}
         base = store.root / (source.get('root') or collection['root'])
         if not base.is_dir():
             continue
-        for rel in collection['documents']:
+        documents = set(collection['documents'])
+        if collection.get('discover_markdown'):
+            documents.update(p.name for p in base.glob('*.md') if not p.name.startswith('.') and not p.is_symlink())
+        for rel in sorted(documents):
             if Path(rel).suffix.lower() != '.md':
                 raise Error('Knowledge collections accept Markdown documents only')
-            metric_overview = collection['id'] == '__metric_library__'
-            if metric_overview and not safe_path(base, rel, False).is_file():
+            if not safe_path(base,rel,False).is_file():
                 continue
             text = safe_bytes(base, rel).decode('utf-8')
+            metric_overview = collection['id'] == '__metric_library__'
+            metadata={}
+            if metric_overview and '<!-- metric-index -->' in text:
+                metadata['source_sha256']=sha(safe_bytes(base,rel))
+                text=text.split('<!-- metric-index -->',1)[1].split('<!-- /metric-index -->',1)[0].strip()
             add('methodology', base / rel, Path(rel).as_posix(), text,
                 kind='metric-library' if metric_overview else 'reference-document',
                 knowledge_category='metrics' if metric_overview else 'general_knowledge',
                 **({'title':'指标库 · 通用定义与索引'} if metric_overview else {}),
                 game=collection['id'], version='unversioned', collection_label=collection['label'],
-                related_projects=source.get('related_projects', []))
+                related_projects=source.get('related_projects', []),**metadata)
     for schedule in config.get('event_schedules', []):
         from .event_schedule import render
 
@@ -176,6 +206,8 @@ def build(store):
         if not base.is_dir():
             continue
         rel = schedule['path']
+        if not safe_path(base,rel,False).is_file():
+            continue
         raw = safe_bytes(base,rel)
         text, table = render(raw,schedule)
         add('database', base / rel, Path(rel).as_posix(), text,
@@ -212,7 +244,7 @@ def build(store):
                 add('database', path, relative, content, **meta, source_sha256=sha(raw),
                     title=title)
     # Cases are strictly README.md; outputs and SQL are intentionally not traversed.
-    cases=BASE/'fivecross-analysis-cases'
+    cases=source_root(store,'cases',BASE/'fivecross-analysis-cases')
     if cases.is_dir():
         # Only case documentation is eligible. Exclude generated/tool/vendor trees;
         # their README files are package docs, not FiveCross analysis cases.
@@ -263,9 +295,11 @@ def build(store):
             registered_by='README / game rules scope' if game in allowed else 'Configured tracking game mapping',
             versions=sorted(versions)))
     manifest={'schema':1,'built_at':now(),'entries':[{k:v for k,v in e.items() if k not in ('text','table')} for e in entries], 'counts':{l:sum(e['layer']==l for e in entries) for l in ('database','methodology','cases','sql')},'sources':sorted({e['source'] for e in entries})}
-    (root/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
-    (root/'entries.json').write_text(json.dumps(entries,ensure_ascii=False),encoding='utf-8')
-    (root/'project-registry.json').write_text(json.dumps(registry,ensure_ascii=False,indent=2),encoding='utf-8')
+    if source_signature:
+        manifest['source_signature'] = source_signature
+    _publish_json(root/'project-registry.json',registry)
+    _publish_json(root/'entries.json',entries)
+    _publish_json(root/'manifest.json',manifest)
     return {'counts':manifest['counts'],'total':len(entries),'manifest':'.harness/knowledge/manifest.json','stale':False}
 
 def load(store):
@@ -302,7 +336,8 @@ def projects(store):
 def external_sources(store):
     from .retrieval import PROJECT_ALIASES, project_of
 
-    entries = [entry for entry in load(store) if not entry.get('game', '__unknown__').startswith('__')]
+    knowledge = load(store)
+    entries = [entry for entry in knowledge if not entry.get('game', '__unknown__').startswith('__')]
     games = sorted(set(PROJECT_ALIASES) | {entry['game'] for entry in entries}, key=len, reverse=True)
     metadata = {source['id']: source for source in store.sources}
     items = []
@@ -322,6 +357,10 @@ def external_sources(store):
                 if game:
                     projects.add(game)
         items.append({**source, 'related_projects': sorted(projects)})
+    published = [entry for entry in knowledge if entry.get('review_id')]
+    items.append(dict(id='published-knowledge', label='知识沉淀', role='published-knowledge',
+                      root=(store.root/'workspace/promotions').as_posix(), status='published', asset_count=len(published),
+                      related_projects=sorted({entry['game'] for entry in published if not entry['game'].startswith('__')})))
     return dict(items=items, total=len(items))
 
 def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
@@ -332,7 +371,10 @@ def browse(store,q='',layer='',game='',limit=100,offset=0,engine=''):
     for e in load(store):
         if game and e['game'] != game:
             continue
-        if layer == 'reviewed-method':
+        if layer == 'reviewed':
+            if not e.get('review_id'):
+                continue
+        elif layer == 'reviewed-method':
             if e.get('kind') != layer:
                 continue
         elif layer in ('tracking','event-schedule','metrics'):
@@ -392,7 +434,16 @@ def status(store):
     p=store.local('.harness/knowledge/manifest.json')
     ready=p.is_file()
     m=json.loads(p.read_text(encoding='utf-8')) if ready else {}
-    stale=any(not Path(e['source']).is_file() or sha(_read(Path(e['source'])))!=e.get('source_sha256',e['sha256']) for e in m.get('entries',[]))
+    def changed(entry):
+        path = Path(entry['source'])
+        try:
+            if 'source_mtime_ns' in entry:
+                stat = path.stat()
+                return (stat.st_mtime_ns,stat.st_size)!=(entry['source_mtime_ns'],entry['source_size'])
+            return sha(_read(path))!=entry.get('source_sha256',entry['sha256'])
+        except OSError:
+            return True
+    stale=any(changed(entry) for entry in m.get('entries',[]))
     counts=m.get('counts',{}).copy()
     for entry in published(store):
         counts[entry['layer']]=counts.get(entry['layer'],0)+1
@@ -417,7 +468,13 @@ def query_terms(question):
     return sorted(words)[:128]
 
 
-def search(store, game='', version='', category='', keywords='', source='', project='', question=''):
+KPI_REFERENCE = re.compile(
+    r'(^|[_ /.-])(?:kpi|dau|mau|nuu|dnu|active|activity|retention|ltv|registration|rev|revenue)(?=$|[_ /.-])'
+    r'|活[跃躍]|日活|新增|留存|收入|营收|營收|经营|經營', re.I)
+KPI_SPECIALTY = re.compile(r'gacha|guide|tutorial|wallet|campaign|audit|卡池|抽卡|引导|引導|礼包|錢包', re.I)
+
+
+def search(store, game='', version='', category='', keywords='', source='', project='', question='', *, profile='default'):
     terms=[x for x in str(keywords).lower().split() if x]
     signals=query_terms(question)
     out=[]
@@ -426,12 +483,22 @@ def search(store, game='', version='', category='', keywords='', source='', proj
             continue
         if version and e.get('version') not in version_variants(version)|{'unversioned'}:
             continue
+        is_metric = e.get('kind') == 'metric-definition'
+        if profile == 'kpi_focused':
+            if e.get('game') != game or (not is_metric and e['layer']!='sql'):
+                continue
+            if e['layer']=='sql' and e.get('case_readme'):
+                continue
+        if profile in ('kpi_focused','kpi_expanded') and e['layer'] in ('cases','sql'):
+            path=Path(e['source_path'])
+            label=e.get('title','')+' '+(path.parent.name if e['layer']=='cases' else path.stem)
+            if not KPI_REFERENCE.search(label) or KPI_SPECIALTY.search(label):
+                continue
         engine = data_source(e)
         if source and e['layer'] in ('cases','sql') and engine and engine not in (source,'mixed'):
             continue
         body = e.get('text','')
         projects = provider_projects(body) if e['layer'] in ('cases','sql') else set()
-        is_metric = e.get('kind') == 'metric-definition'
         if is_metric:
             if source and engine != source:
                 continue
@@ -454,11 +521,12 @@ def search(store, game='', version='', category='', keywords='', source='', proj
             if source and dialect not in {'thinkingdata':{'trino'},'odps':{'maxcomputer','maxcompute'},'hologres':{'hologres','holo'},'local':{'duckdb'}}.get(source,set()):continue
             # Executable examples need an explicit matching version; broad game
             # rules may explain mappings, unversioned SQL must not supply schema.
-            if version and e.get('version') not in version_variants(version) and not (project and projects=={project}):
+            if (version and e.get('version') not in version_variants(version)
+                    and (project == '19' or not (project and projects=={project}))):
                 continue
         if e['layer']=='methodology' and category:
             words={'payment':('收入','付费','充值','营收','revenue','payment','ltv','买量','roi'),'kpi':('留存','活跃','kpi','dau','retention'),'event':('活动','event','campaign'),'schema':('埋点','schema','字段')}.get(category,())
-            if words and not any(w in hay for w in words):continue
+            if words and not any(w in hay for w in words) and not (profile=='kpi_expanded' and KPI_REFERENCE.search(hay)):continue
         if terms and not any(t in hay for t in terms): continue
         label=(e.get('title','')+' '+e['source_path']).lower()
         relevance=sum(5 if term in label else int(term in hay) for term in signals)

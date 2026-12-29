@@ -56,7 +56,10 @@ def public_sources(root):
             if item is None:
                 item = dict(source='thinkingdata',adapter='cli',region=region,project=project,configured=cli_available[region])
                 out.append(item)
-            item.update({key: route[key] for key in ('game','version','project_name','display_name') if key in route})
+            if route.get('product_id'):
+                item['display_name']='共享项目 19 · 按产品筛选'
+            else:
+                item.update({key: route[key] for key in ('game','version','project_name','display_name') if key in route})
     for region,suffix,ak in [('china','CN','CN'),('global','GLOBAL','OVERSEAS')]:
         project=e.get('ALIYUN_PROJECT_'+suffix,'')
         if project and not project.startswith('your_'):
@@ -67,14 +70,14 @@ def public_sources(root):
     return out
 
 def cli_host(root,e,region):
-    """Load the region's host from the shared thinkingdata-cli workspace."""
+    """Read the platform host, with support for explicitly configured JSON."""
     if region not in CLI_HOST_FIELDS:
         raise Error('ThinkingData CLI region must be china or global')
     override, field=CLI_HOST_FIELDS[region]
     host=e.get(override)
-    if not host:
+    if not host and e.get('THINKINGDATA_CLI_CONFIG'):
         root=Path(root)
-        config_path=root/e['THINKINGDATA_CLI_CONFIG'] if e.get('THINKINGDATA_CLI_CONFIG') else root.parent/'thinkingdata-cli'/'ae.config.json'
+        config_path=root/e['THINKINGDATA_CLI_CONFIG']
         if not config_path.is_file():
             return None
         try:
@@ -194,7 +197,12 @@ def thinkingdata_cli_query(store,run,e):
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as zipped:raw=zipped.read(MAX_BYTES+1)
     if len(raw)>MAX_BYTES:raise Error('ThinkingData CLI result exceeds cap')
     try:
-        rows=list(csv.reader(io.StringIO(raw.decode('utf-8-sig').lstrip('\ufeff'))));columns=rows.pop(0)
+        content=raw.decode('utf-8-sig').lstrip('\ufeff')
+    except UnicodeDecodeError as ex:raise Error('ThinkingData CLI result is not valid UTF-8') from ex
+    if content.strip()=='# empty: No data':
+        raise Error('数数已执行 SQL，但当前条件没有返回数据行。')
+    try:
+        rows=list(csv.reader(io.StringIO(content)));columns=rows.pop(0)
     except Exception as ex:raise Error('ThinkingData CLI result is not valid CSV') from ex
     if len(rows)>MAX_ROWS:raise Error('ThinkingData CLI result row cap exceeded')
     return columns,rows,dict(engine='thinkingdata-cli',adapter='cli',region=region,host=host,run_id=rid,project_id=int(project),zone_offset=zone)

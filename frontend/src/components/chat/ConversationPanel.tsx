@@ -1,9 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
-import {useStore} from '../../stores/useStore';
-import {api} from '../../services/api';
-import {resultMessage,runFailureMessage,waitForRun} from '../../services/conversation';
+import {resumeAsk, sendAsk, useActiveAsk, useAskSessions} from '../../stores/askSessions';
 import Icon from '../layout/Icon';
 import {RunResult} from '../query/ResultPanel';
+import ForecastResult from '../query/ForecastResult';
+import {api} from '../../services/api';
 
 const examples = [
  {label:'活跃趋势', icon:'activity', question:'过去 7 天的每日活跃用户数是多少？'},
@@ -12,82 +12,104 @@ const examples = [
 ] as const;
 
 export default function ConversationPanel(){
- const s=useStore();const [text,setText]=useState('');
- const [reconnecting,setReconnecting]=useState(false);
+ const session=useActiveAsk();
+ return session?<ActiveConversation session={session}/>:<section className="panel chat-panel">
+  <div className="section-title"><h2><Icon name="spark"/>问数助手</h2></div>
+  <div className="chat-welcome"><p>点击右侧「新建会话」开始问数。</p></div>
+ </section>;
+}
+
+function ActiveConversation({session}:{session:NonNullable<ReturnType<typeof useActiveAsk>>}){
+ const patch=useAskSessions(s=>s.patch);
+ const clear=useAskSessions(s=>s.clear);
  const input=useRef<HTMLTextAreaElement>(null);
  const stream=useRef<HTMLDivElement>(null);
- const isNew=s.messages.length===1&&s.messages[0].id===1&&s.messages[0].kind==='system';
- const showSelected=s.selectedRun&&!s.messages.some(m=>m.data?.runId===s.selectedRun)?s.selectedRun:null;
+ const isNew=!session.messages.length;
+ const locked=session.busy||!!session.pendingRunId||session.awaitingReceipt;
+ const progress=session.progress;
+ const [stopping,setStopping]=useState(false);
+ const [stopError,setStopError]=useState('');
+ async function stop(){
+  if(!session.pendingRunId)return;
+  setStopping(true);setStopError('');
+  try{
+   await api.post(`runs/${session.pendingRunId}/stop`,{});
+   void resumeAsk(session);
+  }catch(error){
+   setStopError(error instanceof Error?error.message:'停止查询失败');
+  }finally{setStopping(false)}
+ }
  useEffect(()=>{
   const log=stream.current;
   if(!log)return;
+  if(session.focusRunId){
+   const target=Array.from(log.querySelectorAll<HTMLElement>('[data-message-run]')).find(item=>item.dataset.messageRun===session.focusRunId);
+   if(target){log.scrollTop=target.offsetTop-12;return}
+  }
   const response=log.querySelector<HTMLElement>('.message.result:last-of-type');
-  log.scrollTop=!s.loading&&response?response.offsetTop-12:log.scrollHeight;
- },[s.messages,s.loading,showSelected]);
- const send=async()=>{
-  const question=text.trim();if(!question||s.loading)return;
-  s.add({kind:'user',text:question});setText('');s.set({loading:true,question});
-  try{
-   const started=await api.post('ai/ask',{mode:'nl',question,current_run_id:s.currentRunId});s.set({currentRunId:started.run_id});
-   const r=started.route;
-   s.set({comparisonTargets:r?.targets?.length??null});
-   if(r?.inferred&&r.targets){
-    s.add({kind:'evidence',text:`已识别 ${r.targets.length} 个查询目标，正在按各自的数据源和业务口径执行。`});
-   }else if(r?.inferred){
-    s.set({game:r.game,version:r.version,category:r.category,source:r.source,region:r.region,project:r.project,asset_id:r.asset_id||'',worksheet:r.worksheet||''});
-    s.add({kind:'evidence',text:`已自动解析：${r.game} · ${r.version} · ${r.category} · ${r.source} · 项目 ${r.project}${r.worksheet?` · 工作表 ${r.worksheet}`:''}。正在检索并执行。`});
-   }
-   const run=await waitForRun(started.run_id,setReconnecting);
-   if(!run||!['completed','failed','needs_clarification'].includes(run.status||run.state)){
-    s.add({kind:'system',text:`查询仍在运行，可在历史记录查看进度。运行编号：${started.run_id}`});
-    return;
-   }
-   s.set({evidence:(run.used_references||[]).map((r:any)=>({...r,source_path:r.path})),...(run.sql?{sql:run.sql}:{})});
-   if((run.status||run.state)==='needs_clarification')s.add({kind:'assistant',text:run.clarification?.message||'请补充查询范围，我会接着继续。'});
-   else if((run.status||run.state)==='failed')s.add(run.comparison_summary?resultMessage(run):{kind:'error',text:runFailureMessage(run)});
-   else{s.set({selectedRun:run.query_run_id||run.id});s.add(resultMessage(run))}
-   void api.runs().then(history=>s.set({runs:history.items||[]})).catch(()=>{});
-  }catch(e:any){
-   s.add({kind:'error',text:e instanceof TypeError?'工作台连接中断，未收到请求回执。可在「查询记录」确认是否已提交。':e.message})
-  }finally{setReconnecting(false);s.set({loading:false})}
- };
+  log.scrollTop=!session.busy&&response?response.offsetTop-12:log.scrollHeight;
+ },[session.id,session.messages,session.busy,session.focusRunId]);
+ const send=()=>void sendAsk(session.id);
  return <section className="panel chat-panel">
   <div className="section-title">
    <h2><Icon name="spark"/>问数助手</h2>
-   <button className="quiet-button" disabled={s.loading} onClick={s.clear}>清空消息流</button>
+   <button className="quiet-button" disabled={locked||isNew} onClick={()=>clear(session.id)}>清空消息流</button>
   </div>
-  {isNew&&!showSelected ? <div className="chat-welcome">
+  {isNew ? <div className="chat-welcome">
    <div className="assistant-mark"><Icon name="spark" size={27}/></div>
    <h3>今天想查什么数据？</h3>
    <p>我是小五。在问题里带上游戏、版本和时间范围，也可以继续追问或补充口径。</p>
    <div className="prompt-examples" aria-label="问题示例">
-    {examples.map(example=><button key={example.label} type="button" disabled={s.loading}
-     onClick={()=>{setText(example.question);input.current?.focus()}}>
+    {examples.map(example=><button key={example.label} type="button" disabled={locked}
+     onClick={()=>{patch(session.id,{draft:example.question});input.current?.focus()}}>
      <Icon name={example.icon} size={16}/>{example.label}<Icon name="arrowRight" size={13}/>
     </button>)}
    </div>
   </div> : <div className="chat-stream" ref={stream} role="log" aria-label="问数对话">
-   {s.messages.map(m=><article className={`message ${m.kind}`} key={m.id}>
+   {session.messages.map(m=><article className={`message ${m.kind}`} key={m.id} data-message-run={m.data?.sourceRunId}>
     <b>{m.kind==='user'?'你':m.kind==='evidence'?'检索证据':'小五'}</b>
     <p>{m.text}</p>
-    {m.kind==='result'&&m.data?.runId&&<RunResult key={m.data.runId} id={m.data.runId} sourceRunId={m.data.sourceRunId} inline
+    <ExecutionSteps steps={m.data?.steps} sql={m.data?.sql}/>
+    {m.data?.retryQuestion&&<button className="quiet-button" disabled={locked}
+      onClick={()=>{patch(session.id,{draft:m.data!.retryQuestion});input.current?.focus()}}>重新编辑问题</button>}
+    {m.data?.forecast&&<ForecastResult forecast={m.data.forecast} download={m.data.result?.download}/>}
+    {m.kind==='result'&&m.data?.runId&&!m.data?.forecast&&<RunResult key={m.data.runId} id={m.data.runId} sourceRunId={m.data.sourceRunId} inline
      initialData={m.data.result} analysis={m.data.analysis} analysisError={m.data.analysisError}/>}
    </article>)}
-   {showSelected&&<article className="message result">
-    <b>运行结果</b><RunResult key={showSelected} id={showSelected} inline/>
-   </article>}
-   {s.loading&&<p className="chat-progress" role="status"><span className="status-dot"/>{reconnecting?'连接中断，正在恢复查询状态…':'正在处理问题…'}</p>}
+   {(session.busy||(session.pendingRunId&&progress))&&<div className="chat-run-progress">
+    <p className="chat-progress" role="status"><span className="status-dot"/>
+     {session.reconnecting?'连接中断，正在恢复查询状态…':!session.busy?'进度暂未刷新':progress?.status||'正在提交问题…'}
+     {!!progress?.total&&<span>已处理 {progress.finished} / {progress.total} · {progress.succeeded} 个取得结果</span>}
+    </p>
+    <ExecutionSteps steps={progress?.steps}/>
+    {!!progress?.targets.length&&<details>
+     <summary>各项目进度</summary>
+     <ul>{progress.targets.map((target,index)=><li key={index}><b>{target.label}</b> · {target.detail}</li>)}</ul>
+    </details>}
+   </div>}
+   {session.pendingRunId&&!session.busy&&<button className="quiet-button" onClick={()=>void resumeAsk(session)}>恢复查询进度</button>}
+   {session.pendingRunId&&<button className="quiet-button" disabled={stopping} onClick={()=>void stop()}>{stopping?'正在停止…':'停止查询'}</button>}
+   {stopError&&<p role="alert">{stopError}</p>}
   </div>}
   <div className="composer">
-   <textarea id="nl-question" ref={input} aria-label="输入问题" value={text} onChange={e=>setText(e.target.value)}
+   <textarea id="nl-question" ref={input} aria-label="输入问题" value={session.draft} onChange={e=>patch(session.id,{draft:e.target.value})}
     onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}
     placeholder="例如：韩国蜡笔小新上个月的收入是多少？"/>
    <div className="composer-actions">
     <span className="composer-hint"><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd> 发送</span>
-    <button id="chat-send" className="primary" onClick={send} disabled={s.loading}>
-     {s.loading?'处理中…':'发送问题'}<Icon name="arrowUp" size={16}/>
+    <button id="chat-send" className="primary" onClick={send} disabled={locked}>
+     {session.busy?'处理中…':'发送问题'}<Icon name="arrowUp" size={16}/>
     </button>
    </div>
   </div>
  </section>
+}
+
+function ExecutionSteps({steps,sql}:{steps?:string[];sql?:string}){
+ if(!steps?.length&&!sql)return null;
+ return <details className="muted">
+  <summary>执行过程</summary>
+  {!!steps?.length&&<ol>{steps.map((step,index)=><li key={index}>{step}</li>)}</ol>}
+  {sql&&<details><summary>生成的 SQL</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{sql}</pre></details>}
+ </details>;
 }

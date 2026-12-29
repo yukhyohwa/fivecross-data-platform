@@ -17,6 +17,10 @@
     ]
   },
   "provider_routes": [
+    {"game":"saint_seiya2","version":"tw","source":"thinkingdata","region":"global","project":"19","event_project":"19","product_id":"23000113","product_aliases":["seiya30tw"]},
+    {"game":"saint_seiya2","version":"sea","source":"thinkingdata","region":"global","project":"19","event_project":"19","product_id":"60000001"},
+    {"game":"new_three_kingdoms","version":"gl","source":"thinkingdata","region":"global","project":"19","event_project":"19","product_id":"65002004"},
+    {"game":"captain_tsubasa","version":"gl","source":"thinkingdata","region":"global","project":"19","event_project":"19","product_id":"65002005"},
     {"game":"street_rivals","version":"jp","source":"thinkingdata","region":"global","project":"5","event_project":"5","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
     {"game":"kurokos_basketball","version":"jp","source":"thinkingdata","region":"global","project":"9","event_project":"9","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
     {"game":"kurokos_basketball","version":"tw","source":"thinkingdata","region":"global","project":"10","event_project":"10","evidence":"AE overseas project inventory on 2026-12-24 and SQL Library DATA_SOURCES.md"},
@@ -112,7 +116,8 @@
         "jump": "jump_assemble",
         "kochikame": "kochikame",
         "kuroko": "kurokos_basketball",
-        "shinchan": "crayon_shinchan"
+        "shinchan": "crayon_shinchan",
+        "slam_dunk": "slam_dunk"
       }
     },
     {
@@ -131,7 +136,6 @@
       "files": ["README.md", "docs/input-contracts.md", "data/README.md"]
     }
   ],
-  "methodology_curation": "docs/methodology-curation.json",
   "event_schedules": [
     {
       "title": "活动日程表",
@@ -148,12 +152,13 @@
       "id": "__metric_library__",
       "label": "指标库",
       "source": "sql-library",
-      "documents": ["metrics/README.md"]
+      "documents": ["README.md"]
     },
     {
       "id": "__prerequisite_knowledge__",
       "label": "前置知识库",
       "root": "knowledge/prerequisite",
+      "discover_markdown": true,
       "documents": [
         "01-KPI与留存LTV口径-TA参考.md",
         "02-收入币种与汇率-TA参考.md",

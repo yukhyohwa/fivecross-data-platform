@@ -23,6 +23,30 @@ def editions(text):
     return [edition for edition, pattern in EDITIONS.items() if re.search(pattern, text, re.I)]
 
 
+def followup_targets(prior, detected, question):
+    """Resolve a short follow-up within the previous comparison scopes."""
+    targets = (prior.get('route') or {}).get('targets') or []
+    games, versions = set(detected['game']), set(detected['version'])
+    if not targets or games - {target['game'] for target in targets}:
+        return []
+    if versions - {target['version'] for target in targets}:
+        return []
+    selected = [target for target in targets
+                if (not games or target['game'] in games)
+                and (not versions or target['version'] in versions)]
+    retry = re.search(r'继续|繼續|重试|重試|重跑|补查|補查|失败|失敗|没成功|沒成功', question)
+    if retry and not (games or versions):
+        pending = [item['route'] for item in prior.get('comparison_results', [])
+                   if item['status'] in ('failed','skipped','stopped','needs_clarification')]
+        if pending:
+            selected = [target for target in selected if any(
+                all(target.get(key)==route.get(key) for key in ('game','version','edition','source','region','project'))
+                for route in pending)]
+    keys = ('game','version','edition','source','region','project','asset_id','worksheet','sqlite_table')
+    return [{key: target[key] for key in keys if target.get(key) and (key!='project' or target.get('inferred'))}
+            for target in selected]
+
+
 def infer(retrieval, question, detected, request):
     """Use clause-local qualifiers before sharing a qualifier across named games."""
     explicit = request.get('targets')

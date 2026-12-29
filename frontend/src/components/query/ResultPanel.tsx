@@ -22,6 +22,13 @@ export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}
  const [run,setRun]=useState<any>(null);const [data,setData]=useState<AnyRecord|null>(initialData??null);const [error,setError]=useState('');const [reviewer,setReviewer]=useState('');const [note,setNote]=useState('');
  const [saveOpen,setSaveOpen]=useState(false);const [saveMsg,setSaveMsg]=useState('');const [saveForm,setSaveForm]=useState({title:'',mode:'manual',time:'09:00',strategy:'ai'});
  const [analyzing,setAnalyzing]=useState(false);
+ const [stopping,setStopping]=useState(false);
+ const stop=async()=>{
+  setStopping(true);setError('');
+  try{setRun(await api.post(`runs/${id}/stop`,{}))}
+  catch(e){setError(e instanceof Error?e.message:'停止查询失败')}
+  finally{setStopping(false)}
+ };
  const [extract,setExtract]=useState<'sql'|'method'|null>(null);
  const failedComparison=run?.comparison_summary?.completed===0;
  const hasResult=run?.state==='completed'&&!failedComparison;
@@ -40,7 +47,8 @@ export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}
   {error&&<p role="alert">{error}</p>}
   {saveMsg&&<p role="status" className="settings-message">{saveMsg}</p>}
   {run&&<div className="run-result-actions">
-   <span className="badge">{failedComparison?'失败':run.state} · {run.comparison_results?'跨游戏查询':run.portfolio?'海外月报':`项目 ${run.project}`}</span>
+   <span className="badge">{failedComparison?'失败':run.state==='stopped'?'已停止':run.state} · {run.comparison_results?'跨游戏查询':run.portfolio?'海外月报':`项目 ${run.project}`}</span>
+   {['queued','running'].includes(run.state)&&<button className="quiet-button" onClick={()=>void stop()} disabled={stopping}>{stopping?'正在停止…':'停止查询'}</button>}
    {hasResult&&<button className="quiet-button" onClick={()=>setSaveOpen(o=>!o)}>保存到订阅看板</button>}
    {hasResult&&!interpretation&&<button className="quiet-button" onClick={analyze} disabled={analyzing}>{analyzing?'解读中…':'分析解读'}</button>}
    {hasResult&&run.sql&&<button className="quiet-button" onClick={()=>setExtract('sql')}>提炼 SQL</button>}
@@ -51,9 +59,13 @@ export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}
   {run?.error&&<p role="alert">{run.error}</p>}
   {run?.comparison_schema_mismatch&&<p className="muted">部分目标返回的字段不同。对比前请核对各目标的统计窗口、粒度和币种。</p>}
   {hasResult&&run.comparison_results&&<ComparisonReview key={id} id={id} checks={run.comparison_checks} review={run.model_review}/>}
-  {run?.comparison_results&&<details className="muted" open={failedComparison||undefined}><summary>各目标取数情况</summary>
+  {run?.comparison_contract&&run.comparison_summary?.comparable!==undefined&&<p className="muted">
+   主表只显示通过合并校验的目标。{run.comparison_contract.grain==='shared_shape'?'本次按字段结构和可识别的币种核对。':''}
+  </p>}
+  {run?.comparison_results&&<details className="muted" open={run.state==='failed'||undefined}><summary>各目标取数情况</summary>
    <ul>{run.comparison_results.map((item:AnyRecord,index:number)=><li key={item.run_id||index}>
-    {item.route.game} / {item.route.version}{item.route.edition?` / ${item.route.edition.toUpperCase()}`:''} · {item.route.source}{item.route.project?` · 项目 ${item.route.project}`:''} · {item.message||(item.status==='completed'?'已取得':item.status)}
+    {item.route.game} / {item.route.version}{item.route.edition?` / ${item.route.edition.toUpperCase()}`:''} · {item.route.source}{item.route.project?` · 项目 ${item.route.project}`:''} · {item.report_status||item.message||(item.status==='completed'?'已取得':item.status)}
+    {item.report_reason&&` · ${item.report_reason}`}{item.report_status&&item.message&&` · ${item.message}`}
     {item.status==='completed'&&item.query_run_id&&<> · <a href={`/api/runs/${item.query_run_id}/download`}>下载该目标 CSV</a></>}
    </li>)}</ul>
   </details>}

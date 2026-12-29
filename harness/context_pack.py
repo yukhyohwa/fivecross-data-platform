@@ -20,17 +20,38 @@ WORDS = {
 
 def assemble(store, evidence, route, check_text):
     canonical={(e['source'],e['sha256']):e for e in load(store)}
-    references=[]; omitted=[]; budget=32000
+    compact=bool(route.get('comparison_parent'))
+    layer_budgets={'database':4200,'sql':6500,'cases':4000,'methodology':800} if compact else {
+        'database':6000,'sql':10000,'cases':14000,'methodology':2000}
+    layer_counts={'database':3,'sql':1,'cases':2,'methodology':1} if compact else {
+        'database':4,'sql':2,'cases':5,'methodology':2}
+    profile=evidence.get('profile','default')
+    if profile=='kpi_focused':
+        layer_budgets={'database':2200,'sql':5200}
+        layer_counts={'database':1,'sql':1}
+    elif profile=='kpi_expanded':
+        layer_budgets={'database':4200,'sql':6500,'cases':3600,'methodology':800}
+        layer_counts={'database':2,'sql':1,'cases':2,'methodology':1}
+    references=[]; omitted=[]; budget=sum(layer_budgets.values())
+    total_budget=budget
     mapping=resolve(store.root,route) or {}
     expected=str(mapping.get('event_project',''))
     task_terms=query_terms(str(route.get('question','')))
     words=WORDS.get(route.get('category'),())
     def relevant(text):
         hay=text.lower()
-        return sum(word in hay for word in words) + 4 * sum(term in hay for term in task_terms)
+        score=sum(word in hay for word in words) + 4 * sum(term in hay for term in task_terms)
+        if profile=='kpi_focused' and text.endswith('.sql'):
+            dimensions={'channel':('渠道','channel'), 'country':('国家','country')}
+            question=str(route.get('question','')).lower()
+            score-=4*sum(dimension in hay and not any(term in question for term in labels)
+                         for dimension,labels in dimensions.items())
+        return score
     # Reserve room for complete executable references before optional methods.
     for layer in ('database','sql','cases','methodology'):
-        layer_budget={'database':6000,'sql':10000,'cases':14000,'methodology':2000}[layer]
+        if layer not in layer_budgets:
+            continue
+        layer_budget=layer_budgets[layer]
         candidates=[(x,canonical[(x['source'],x['sha256'])]) for x in evidence.get('items',[])
                     if x.get('layer')==layer and (x.get('source'),x.get('sha256')) in canonical]
         candidates.sort(key=lambda pair:(not (pair[1].get('kind')=='metric-definition'
@@ -42,7 +63,7 @@ def assemble(store, evidence, route, check_text):
                     pair[1]['source_path']))
         selected=0
         for match_info, entry in candidates:
-            if selected >= {'database':4,'methodology':2,'cases':5,'sql':2}[layer]:break
+            if selected >= layer_counts[layer]:break
             try:
                 fresh=sha(Path(entry['source']).read_bytes())==entry.get('source_sha256',entry['sha256'])
             except OSError:
@@ -102,6 +123,6 @@ def assemble(store, evidence, route, check_text):
                                    layer=layer,role=role,game=entry['game'],version=entry['version'],provider_project=expected if exact_project else '',
                                    excerpted=layer!='sql',segments=segments,untrusted_definition=body))
             budget-=len(body);layer_budget-=len(body);selected+=1
-    return references,dict(layers={layer:sum(r['layer']==layer for r in references) for layer in ROLES},
+    return references,dict(profile=profile,layers={layer:sum(r['layer']==layer for r in references) for layer in ROLES},
                            missing_layers=[layer for layer in ROLES if not any(r['layer']==layer for r in references)],
-                           omitted=omitted,character_budget=32000,used_characters=32000-budget)
+                           omitted=omitted,character_budget=total_budget,used_characters=total_budget-budget)

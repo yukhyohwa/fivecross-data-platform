@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import signal
 import sys
 import threading
 import uuid
@@ -74,8 +75,20 @@ def validate_sql(sql, source, *, repair_local_dates=False):
     tree=trees[0]
     forbidden={'Insert','Update','Delete','Merge','Create','Drop','Alter','Command','Copy','Attach','Detach','Pragma','Into','Lock','Transaction','Commit','Rollback','Execute','Grant','Revoke','Use','Set','LoadData','Export','Install','Load','Dot'}
     for node in tree.walk():
+        if (source=='thinkingdata' and isinstance(node,exp.Dot)
+                and isinstance(node.this,exp.Identifier) and isinstance(node.expression,exp.Identifier)):
+            enclosing_lambda=node.find_ancestor(exp.Lambda)
+            if enclosing_lambda and any(arg.name==node.this.name for arg in enclosing_lambda.expressions):
+                continue
         if type(node).__name__ in forbidden:raise Error('SQL operation is not permitted')
         if isinstance(node,exp.Func):
+            if source=='thinkingdata' and isinstance(node,exp.GenerateSeries):
+                start,end,step=(node.args.get(key) for key in ('start','end','step'))
+                if (isinstance(start,exp.Literal) and start.is_int and start.this=='0'
+                        and isinstance(end,exp.Literal) and end.is_int and 0<=int(end.this)<365
+                        and (step is None or isinstance(step,exp.Literal) and step.is_int and step.this=='1')):
+                    continue
+                raise Error('数数 SEQUENCE 只允许生成 D0–D364 范围内的固定日龄序列。')
             if source == 'local':
                 if isinstance(node, exp.GenerateSeries):
                     _validate_calendar_series(node)
@@ -88,7 +101,8 @@ def validate_sql(sql, source, *, repair_local_dates=False):
             name=node.name.upper() if isinstance(node,exp.Anonymous) else node.sql_name().upper()
             if name in {'AND','OR','NOT','IN','LIKE','IS','BETWEEN','CASE','WHEN','ELSE'}:continue
             if name not in FUNCTIONS and not (source == 'thinkingdata'
-                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY', 'IS_FINITE'}):
+                                               and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY', 'IS_FINITE',
+                                                            'REDUCE', 'FILTER', 'ANY_MATCH', 'ARRAY_ANY', 'UNNEST', 'ARRAY'}):
                 raise Error('Function is not in the read-only allowlist: '+name)
     ctes={x.alias_or_name.lower() for x in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
@@ -135,8 +149,46 @@ class Queries:
         self.store=store
         self.lock=threading.RLock()
         self.active=set()
+        self.processes={}
+
+    def stop(self,rid):
+        with self.lock:
+            run=self.get(rid)
+            if run['state'] not in ('queued','running'):
+                return run
+            cloud_pending=False
+            if run.get('query_run_id'):
+                cloud_pending=bool(self.stop(run['query_run_id']).get('remote_may_be_running'))
+            for item in run.get('comparison_results',[]):
+                if item.get('status') not in ('queued','running') or not item.get('run_id'):
+                    continue
+                child=self.stop(item['run_id'])
+                cloud_pending |= bool(child.get('remote_may_be_running'))
+                item.update(status=child['state'],query_run_id=child.get('query_run_id'),
+                            message=child.get('error'))
+            proc=self.processes.get(rid)
+            if proc is not None and proc.poll() is None:
+                cloud_pending |= run.get('source')!='local'
+                self._kill_worker(proc)
+            message='已停止等待，远端查询可能仍在运行。' if cloud_pending else '已停止查询。'
+            run.update(state='stopped',status='stopped',error=message,finished_at=now(),
+                       remote_may_be_running=cloud_pending)
+            self.save(run)
+            return run
+
+    @staticmethod
+    def _kill_worker(proc):
+        if os.name=='nt':
+            result=subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            if result.returncode and proc.poll() is None:
+                proc.kill()
+        elif proc.poll() is None:
+            try:os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:pass
+
+    def recover_interrupted_runs(self):
         # Old running jobs cannot be trusted after process restart.
-        for r in store.records('run'):
+        for r in self.store.records('run'):
             if r.get('state') in ('queued','running'):
                 r.update(state='failed',status='failed',error_code='run_interrupted',
                          error='Harness restarted; submit a fresh run',finished_at=now())
@@ -163,6 +215,14 @@ class Queries:
         return excel_sheets(path)
     def submit(self,d):
         source=d.get('source');sql=validate_sql(d.get('sql'),source)
+        trial=None
+        if d.get('trial_review_id'):
+            from .curation import sql_trial
+            template=sql_trial(self.store,self.store.text_field(d,'trial_review_id'))
+            if any((d.get(key) or '')!=value for key,value in template['route'].items()):
+                raise Error('试跑须沿用入库 SQL 的连接、项目和数据范围。更换范围前请解除试跑关联。',409)
+            trial=dict(review_id=template['review_id'],revision=template['revision'],
+                       sha256=template['sha256'],sql_changed=sql.strip()!=template['sql'].strip())
         mapping=validate_identity(self.store.root,d)
         validate_tables(sql,d,mapping)
         ai_metadata=self.ai.execution_metadata(d) if d.get('draft_id') else None
@@ -187,6 +247,8 @@ class Queries:
             r['worksheet']=worksheet
         r.update({k:d.get(k,'') for k in ('game','version','category')})
         r.update(provider_route=mapping,auto=bool(d.get('auto')),ai=ai_metadata)
+        if trial:
+            r['knowledge_trial']=trial
         return self._enqueue(r)
     def _enqueue(self,r):
         with self.lock:
@@ -202,18 +264,21 @@ class Queries:
     def execute(self,rid):
         r=self.get(rid)
         try:
-            r.update(state='running',started_at=now());self.save(r)
             env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',PYTHONUNBUFFERED='1',HARNESS_ROOT=str(self.store.root),PYTHONPATH=str(Path(__file__).resolve().parents[1]))
             runtime=self.store.local('.harness/runtime');runtime.mkdir(parents=True,exist_ok=True)
             # Preserve the OS identity/credential-store location. Only temporary
             # files belong in the Harness runtime; remapping APPDATA loses CLI auth.
             env.update(TMP=str(runtime),TEMP=str(runtime),TMPDIR=str(runtime))
-            proc=subprocess.Popen([sys.executable,'-B','-m','harness.worker',rid],cwd=self.store.root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            with self.lock:
+                if self.get(rid)['state']=='stopped':
+                    return
+                r.update(state='running',started_at=now());self.save(r)
+                proc=subprocess.Popen([sys.executable,'-B','-m','harness.worker',rid],cwd=self.store.root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=os.name!='nt')
+                self.processes[rid]=proc
             timeout=3600 if r.get('source')=='thinkingdata' else TIMEOUT
             try:proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                if os.name=='nt':subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                else:proc.kill()
+                self._kill_worker(proc)
                 proc.wait();raise
             receipt=self.store.local(r['path']+'/receipt.json')
             if proc.returncode or not receipt.is_file():raise Error('Worker failed; no verified fresh result')
@@ -231,8 +296,11 @@ class Queries:
         except Error as e:r.update(state='failed',error=str(e),finished_at=now())
         except Exception:r.update(state='failed',error='Execution or artifact verification failed',finished_at=now())
         finally:
-            self.save(r)
-            with self.lock:self.active.discard(rid)
+            with self.lock:
+                if self.get(rid)['state']!='stopped':
+                    self.save(r)
+                self.active.discard(rid)
+                self.processes.pop(rid,None)
     def result(self,rid):
         r=self.get(rid)
         if r['state']!='completed':raise Error('No completed result',409)
@@ -245,7 +313,7 @@ class Queries:
             reader=csv.reader(f);columns=next(reader);rows=[]
             for _,row in zip(range(100),reader):rows.append(row)
         return dict(columns=columns,rows=rows,total=r['row_count'],preview_limit=100,download='/api/runs/'+rid+'/download')
-    def combine_comparison(self, run, results):
+    def combine_comparison(self, run, results, projected=None, shared_aliases=None):
         """Attach a CSV to the ordinary run, preserving the child result columns and provenance."""
         import io
 
@@ -253,14 +321,20 @@ class Queries:
         columns = []
         sources = []
         schemas = set()
+        aliases = {**COMPARISON_ALIASES, **(shared_aliases or {})}
         for child in results:
+            if projected is not None:
+                fieldnames=list(projected[child['query_run_id']])
+                columns.extend(field for field in fieldnames if field not in columns)
+                sources.append(None)
+                continue
             if child.get('query_run_id') and child['status'] == 'completed':
-                executed, path = self.result(child['query_run_id'])
+                _, path = self.result(child['query_run_id'])
                 with path.open(encoding='utf-8-sig', newline='') as stream:
                     fieldnames = next(csv.reader(stream))
                 if len(set(fieldnames)) != len(fieldnames):
                     raise Error('子查询返回重复列名，请在子查询结果中查看各列')
-                names = [COMPARISON_ALIASES.get(field.lower(), field) for field in fieldnames]
+                names = [aliases.get(field.lower(), field) for field in fieldnames]
                 if len(set(names)) != len(names):
                     names = fieldnames
                 schemas.add(frozenset(names))
@@ -280,6 +354,11 @@ class Queries:
             prefix = [route.get(key, '') for key in ('game','version','source','project')]
             if route.get('edition'):
                 prefix[1] = f"{prefix[1]} / {route['edition'].upper()}"
+            if projected is not None:
+                row=projected[child['query_run_id']]
+                writer.writerow([*prefix, '可比较', *(row.get(field, '') for field in columns)])
+                count += 1
+                continue
             if source:
                 path, aliases = source
                 with path.open(encoding='utf-8-sig', newline='') as stream:

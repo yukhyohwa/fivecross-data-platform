@@ -1,15 +1,21 @@
 """Deterministic review of the stored child CSVs, independent of any model."""
 import csv
 import re
+import calendar
+import hashlib
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 
 from .conversation import calendar_context
 from .core import Error
 from .query import COMPARISON_ALIASES
 
 DATE_COLUMNS = ('stat_date', 'event_date', 'day', 'date')
+DAILY_ALIASES = dict.fromkeys(DATE_COLUMNS,'stat_date')
 COUNT_COLUMNS = ('days_with_data', 'days_observed', 'observed_days')
 CURRENCIES = ('USD', 'CNY', 'JPY', 'KRW', 'TWD', 'EUR', 'HKD', 'SGD')
+SUMMARY_COLUMNS = ('start_date','end_date','observed_from','observed_through','observed_days')
+REVENUE_FIELD = re.compile(r'(?:total_)?revenue(?:_([a-z]{3}))?(?:_total)?$|([a-z]{3})_revenue$')
 
 
 def _day(value):
@@ -34,7 +40,57 @@ def _month_summary(run):
     return date.fromisoformat(month['start']), min(date.fromisoformat(month['end']), today-timedelta(days=1))
 
 
-def inspect_comparison(queries, run):
+def _month_window(run):
+    stamp = run.get('created_at')
+    if not stamp:
+        return None
+    today = datetime.fromisoformat(stamp).astimezone(timezone(timedelta(hours=8))).date()
+    question = run['question']
+    match = re.search(r'(?<!\d)(20\d\d)\s*年\s*(1[0-2]|0?[1-9])\s*月',question)
+    if match and len(re.findall(r'\d{1,2}\s*月',question)) == 1:
+        year,month = map(int,match.groups())
+    elif (inferred := calendar_context(question,today).get('inferred_month')):
+        year,month = inferred['year'],inferred['month']
+    else:
+        relative = set(re.findall(r'本月|当月|上月|上个月',question))
+        if len(relative)!=1:
+            return None
+        pivot=today if relative.pop() in ('本月','当月') else today.replace(day=1)-timedelta(days=1)
+        year,month=pivot.year,pivot.month
+    start,end=date(year,month,1),min(date(year,month,calendar.monthrange(year,month)[1]),today-timedelta(days=1))
+    return (start,end) if end>=start else None
+
+
+def comparison_contract(run):
+    question=run['question']
+    window=_month_window(run)
+    daily=re.search(r'每日|每天|逐日|分日|按[天日]|\bby\s+day\b',question,re.I)
+    finer=re.search(r'按(?:渠道|区服|服务器|活动|角色|卡池|平台|国家)|分组|明细|逐笔|分时|每小时',question)
+    if daily and not finer:
+        recent=re.search(r'(?:过去|最近|近)\s*(\d{1,3})\s*天',question)
+        if not window and recent and run.get('created_at') and 1<=int(recent[1])<=366:
+            today=datetime.fromisoformat(run['created_at']).astimezone(timezone(timedelta(hours=8))).date()
+            window=today-timedelta(days=int(recent[1])),today-timedelta(days=1)
+        if window:
+            return dict(grain='daily',start=window[0].isoformat(),end=window[1].isoformat())
+    metrics=[metric for metric, pattern in (
+        ('revenue',r'收入|营收|營收|\brevenue\b'),
+        ('avg_dau',r'日均\s*(?:dau|日活|活跃|活躍)|\bavg[_\s]+(?:daily[_\s]+)?dau\b'),
+        ('avg_nuu',r'日均\s*(?:nuu?|新增)|\bavg[_\s]+(?:daily[_\s]+)?nuu?\b'),
+    ) if re.search(pattern,question,re.I)]
+    breakdown=re.search(r'每日|每天|逐日|分日|按[天日周]|明细|逐笔|(?:各|每|分|按)(?:渠道|区服|服务器|活动|角色|卡池|平台|国家)|分组|同比|环比|breakdown|group\s+by|by\s+(?:day|week|channel|server)',question,re.I)
+    unspecified=re.search(r'加权|加權|占比|同比|环比|付费人数|[Aa][Rr][Pp][Uu]|留存',question)
+    if not window or not metrics or breakdown or unspecified:
+        return {'grain':'shared_shape'}
+    currencies={c for c in CURRENCIES if re.search(r'(?<![A-Z])'+c+r'(?![A-Z])',question,re.I)}
+    for name,c in (('美元','USD'),('人民币','CNY'),('日元','JPY'),('韩元','KRW'),('台币','TWD')):
+        if name in question:currencies.add(c)
+    if len(currencies)>1:return {'grain':'shared_shape'}
+    return dict(grain='month_summary',start=window[0].isoformat(),end=window[1].isoformat(),
+                metrics=metrics,currency=next(iter(currencies),''))
+
+
+def inspect_comparison(queries, run, samples=None):
     issues, targets, schemas, currencies = [], [], set(), set()
     window = _month_summary(run)
     expected_days = (window[1]-window[0]).days+1 if window else None
@@ -53,6 +109,8 @@ def inspect_comparison(queries, run):
             reader = csv.DictReader(stream)
             fields = reader.fieldnames or []
             target['columns'] = fields
+            if len(fields)!=len({COMPARISON_ALIASES.get(field.lower(),field.lower()) for field in fields}):
+                target['invalid_columns']=True
             schemas.add(frozenset(COMPARISON_ALIASES.get(field.lower(), field) for field in fields))
             actual_days, seen_currencies = set(), set()
             date_column = next((name for name in DATE_COLUMNS if name in fields), None)
@@ -61,6 +119,10 @@ def inspect_comparison(queries, run):
             rows = 0
             for row in reader:
                 rows += 1
+                if None in row or any(value is None for value in row.values()):
+                    target['invalid_columns']=True
+                if rows==1 and samples is not None:
+                    samples[len(targets)-1]=row
                 if date_column and (value := _day(row.get(date_column))):
                     actual_days.add(value)
                 if rows == 1 and count_column and (row.get(count_column) or '').isdigit():
@@ -84,6 +146,9 @@ def inspect_comparison(queries, run):
         if rows > 1 and not actual_days:
             observed_days = None
         target['observed_days'] = observed_days
+        if actual_days:
+            target.update(first_day=min(actual_days).isoformat(),last_day=max(actual_days).isoformat())
+            target['date_signature']=hashlib.sha256(','.join(day.isoformat() for day in sorted(actual_days)).encode()).hexdigest()
         if expected_days and observed_days is not None and observed_days < expected_days:
             issues.append(dict(code='coverage', target=scope, message=f'实际覆盖 {observed_days} 天，目标窗口为 {expected_days} 天。'))
         if expected_days and observed_days is None and rows:
@@ -93,3 +158,110 @@ def inspect_comparison(queries, run):
     if len(currencies) > 1:
         issues.append(dict(code='currency', message='收入涉及多种币种：'+'、'.join(sorted(currencies))+'。'))
     return dict(issues=issues, targets=targets, window=[d.isoformat() for d in window] if window else None)
+
+
+def _numeric(value):
+    try:
+        return value not in (None,'') and Decimal(value).is_finite()
+    except (InvalidOperation,TypeError,ValueError):
+        return False
+
+
+def _monthly_values(row, contract):
+    row={COMPARISON_ALIASES.get(key.lower(),key.lower()):value for key,value in row.items()}
+    def pick(*names):
+        return next((row[name] for name in names if row.get(name)), '')
+    start,end=contract['start'],contract['end']
+    first=pick('observed_from','first_day_with_data','first_observed_date')
+    last=pick('observed_through','last_day_with_data','last_observed_date')
+    days=pick(*COUNT_COLUMNS)
+    expected=(date.fromisoformat(end)-date.fromisoformat(start)).days+1
+    requested_start=pick('start_date','window_start','period_start')
+    requested_end=pick('end_date','window_end','period_end')
+    if requested_start!=start or requested_end!=end:
+        return None,'窗口不符','无法确认声明的起止日期与目标窗口一致。'
+    if not days.isdigit() or int(days)!=expected or first!=start or last!=end:
+        return None,'覆盖不足','实际覆盖起止日期或天数未达到目标窗口，或缺少覆盖凭证。'
+    values=dict(start_date=start,end_date=end,observed_from=first,observed_through=last,observed_days=days)
+    for metric in contract['metrics']:
+        if metric=='revenue':
+            candidates=[(value,(match[1] or match[2] or '').upper()) for key,value in row.items()
+                        if (match:=REVENUE_FIELD.fullmatch(key)) and _numeric(value)]
+            if len(candidates)!=1:
+                return None,'指标不完整','收入缺失，或同时返回了多个收入指标。'
+            amount,unit=candidates[0]
+            reported=pick('revenue_currency','currency').upper()
+            if (unit and reported and unit!=reported) or (unit or reported) not in CURRENCIES:
+                return None,'币种不符','收入币种缺失或口径冲突。'
+            currency=unit or reported
+            if contract['currency'] and currency!=contract['currency']:
+                return None,'币种不符',f'实际币种为 {currency}，目标币种为 {contract["currency"]}。'
+            values.update(revenue=amount,revenue_currency=currency)
+        elif not _numeric(row.get(metric)):
+            return None,'指标不完整',f'缺少可比较的 {metric}。'
+        else:
+            values[metric]=row[metric]
+    return values,'可比较',''
+
+
+def assess_comparison(queries,run,contract):
+    samples={}
+    checks=inspect_comparison(queries,run,samples)
+    outcomes=[]
+    for index,target in enumerate(checks['targets']):
+        values=None
+        if target['status']=='skipped':
+            label,reason='未发起','本轮已因模型连续超时提前结束。'
+        elif target['status']!='completed':
+            label,reason='取数失败','该目标未完成取数。'
+        elif target.get('invalid_columns'):
+            label,reason='字段不符','子查询包含重复列名。'
+        elif not target.get('rows'):
+            label,reason='暂无结果','未取得可核对的数据行。'
+        elif contract['grain']=='month_summary':
+            if target['rows']!=1:
+                label,reason='粒度不符',f'每个项目应返回一行汇总，实际返回 {target["rows"]} 行。'
+            else:
+                values,label,reason=_monthly_values(samples[index],contract)
+        elif contract['grain']=='daily':
+            start,end=contract['start'],contract['end']
+            expected=(date.fromisoformat(end)-date.fromisoformat(start)).days+1
+            if target.get('observed_days')!=target['rows'] or not target.get('first_day'):
+                label,reason='粒度不符','按日明细必须每天一行，且日期可识别。'
+            elif target['observed_days']!=expected or (target['first_day'],target['last_day'])!=(start,end):
+                label,reason='覆盖不足',f'实际日期未完整覆盖 {start} 至 {end}。'
+            else:
+                label,reason='可比较',''
+        else:
+            label,reason='可并列查看',''
+        outcomes.append(dict(label=label,reason=reason,include=label in ('可比较','可并列查看'),values=values))
+    included=[i for i,o in enumerate(outcomes) if o['include']]
+    if contract['grain']!='month_summary':
+        aliases={**COMPARISON_ALIASES,**(DAILY_ALIASES if contract['grain']=='daily' else {})}
+        schemas={frozenset(aliases.get(name.lower(),name) for name in checks['targets'][i]['columns']) for i in included}
+        if len(schemas)>1:
+            for i in included:
+                outcomes[i].update(label='字段不符',reason='各目标返回结构不同，请查看原结果。',include=False)
+        else:
+            signatures={checks['targets'][i].get('date_signature') for i in included}
+            if len(signatures)>1:
+                for i in included:
+                    outcomes[i].update(label='窗口不符',reason='各目标实际返回的日期集合不同。',include=False)
+    currencies={currency for i in included for currency in checks['targets'][i]['currencies']}
+    if contract['grain']=='month_summary':
+        currencies={outcomes[i]['values'].get('revenue_currency') for i in included}-{None}
+    if len(currencies)>1:
+        for i in included:
+            if outcomes[i]['include']:
+                outcomes[i].update(label='币种不符',reason='结果含多种币种，无法直接合并。',include=False)
+    if contract['grain']!='month_summary' and currencies:
+        for i in included:
+            target=checks['targets'][i]
+            if outcomes[i]['include'] and not target['currencies'] and any(REVENUE_FIELD.fullmatch(c.lower()) for c in target.get('columns',[])):
+                outcomes[i].update(label='币种不明',reason='存在其他有明确币种的收入，当前结果未标明币种。',include=False)
+    for target,outcome in zip(checks['targets'],outcomes):
+        target['report_status']=outcome['label']
+        if outcome['reason']:
+            checks['issues'].append(dict(code='excluded',target={key:target[key] for key in ('game','version','source','project')},
+                                         message=outcome['label']+'：'+outcome['reason']))
+    return checks,outcomes

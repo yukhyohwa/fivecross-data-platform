@@ -2,8 +2,9 @@ import {useEffect, useState} from 'react';
 import {useStore} from '../../stores/useStore';
 import {api} from '../../services/api';
 import ConversationPanel from '../chat/ConversationPanel';
+import SessionSidebar from '../chat/SessionSidebar';
 import QueryModeSwitch from '../query/QueryModeSwitch';
-import QueryContextPanel from '../query/QueryContextPanel';
+import QueryContextPanel, {AskQueryContext} from '../query/QueryContextPanel';
 import SqlDraftPanel from '../query/SqlDraftPanel';
 import ResultPanel from '../query/ResultPanel';
 import RunHistorySidebar from '../runs/RunHistorySidebar';
@@ -11,10 +12,12 @@ import KnowledgeEvidence from '../knowledge/KnowledgeEvidence';
 import AISettings from '../settings/AISettings';
 import AssetCatalog from '../catalog/AssetCatalog';
 import Dashboard from '../dashboard/Dashboard';
-import SourceWorkspace from '../workspaces/SourceWorkspace';
 import AboutWorkspace from '../workspaces/AboutWorkspace';
 import {TaskWorkspace, PromotionWorkspace} from '../workspaces/RecordsWorkspace';
 import Icon from './Icon';
+
+type IndexStatus = {state:string; error?:string; built_at?:string; revision:string; total:number;
+  changes?:{added:number;updated:number;removed:number}};
 
 const workspaceLabels = {
   query: '智能问数',
@@ -22,14 +25,13 @@ const workspaceLabels = {
   assets: '知识库',
   tasks: '查询记录',
   promotions: '知识沉淀',
-  sources: '外部数据',
   settings: 'AI 配置',
   about: '关于工作台',
 };
 
 const navGroups = [
   {label: '分析', items: ['query', 'dashboard', 'tasks', 'promotions']},
-  {label: '资源', items: ['assets', 'sources', 'settings', 'about']},
+  {label: '资源', items: ['assets', 'settings', 'about']},
 ] as const;
 
 const workspaces = {
@@ -37,15 +39,15 @@ const workspaces = {
   assets: AssetCatalog,
   tasks: TaskWorkspace,
   promotions: PromotionWorkspace,
-  sources: SourceWorkspace,
   settings: AISettings,
   about: AboutWorkspace,
 };
 
 export default function Layout() {
-  const {workspace, mode, set, queryKey} = useStore();
+  const {workspace, mode, set} = useStore();
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{message: string; error?: boolean} | null>(null);
+  const [index,setIndex] = useState<IndexStatus|null>(null);
   const Workspace = workspaces[workspace as keyof typeof workspaces];
   const title = workspace === 'query' && mode === 'sql' ? 'SQL 工作台' :
     workspaceLabels[workspace as keyof typeof workspaceLabels] || workspace;
@@ -54,11 +56,34 @@ export default function Layout() {
     window.scrollTo(0, 0);
   }, [workspace]);
 
+  const applyIndex=(next:IndexStatus)=>{
+    setIndex(next);
+    if(next.revision!==useStore.getState().knowledgeRevision){
+      useStore.getState().set({knowledgeRevision:next.revision});
+      setSyncStatus(null);
+    }
+  };
+
+  useEffect(()=>{
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    const refresh=async()=>{
+      try{
+        const status=await api.get('knowledge/status');
+        if(active)applyIndex(status);
+      }catch{ /* A transient connection loss leaves the last displayed index status available. */ }
+      finally{if(active)timer=setTimeout(refresh,8000)}
+    };
+    void refresh();
+    return()=>{active=false;clearTimeout(timer)};
+  },[]);
+
   async function syncIndex() {
     setSyncing(true);
     setSyncStatus(null);
     try {
       const result = await api.post('knowledge/sync', {});
+      applyIndex(result);
       setSyncStatus({message: `已同步 ${result.total} 项资料`});
     } catch (error) {
       setSyncStatus({message: error instanceof Error ? error.message : '同步失败', error: true});
@@ -66,6 +91,11 @@ export default function Layout() {
       setSyncing(false);
     }
   }
+  const indexMessage=index?.state==='pending'?'检测到资料变化，等待文件写入完成…'
+    :index?.state==='syncing'?'正在自动更新知识库…'
+    :index?.state==='failed'?'索引更新遇到问题，仍使用上次索引'
+    :index?.built_at?`索引更新于 ${new Date(index.built_at).toLocaleTimeString('zh-CN',{hour12:false})}`:'';
+  const indexDetail=index?.error||(index?.changes&&`新增 ${index.changes.added} · 更新 ${index.changes.updated} · 移除 ${index.changes.removed}`);
 
   return <div className="app-shell">
     <aside className="nav">
@@ -79,7 +109,7 @@ export default function Layout() {
           {group.items.map(item => <button
             key={item} className={workspace === item ? 'active' : undefined}
             aria-current={workspace === item ? 'page' : undefined}
-            onClick={() => set({workspace: item})}
+            onClick={() => item==='assets' ? set({workspace:item,knowledgeView:'projects'}) : set({workspace:item})}
           >
             <Icon name={item}/>
             {workspaceLabels[item]}
@@ -97,8 +127,10 @@ export default function Layout() {
           <span>工作台</span><Icon name="chevron" size={13}/><strong>{title}</strong>
         </div>
         <div className="topbar-actions">
-          <span className="sync-status" role={syncStatus?.error ? 'alert' : 'status'}>{syncStatus?.message}</span>
-          <button className="sync-button" onClick={syncIndex} disabled={syncing}>
+          <span className="sync-status" title={indexDetail||undefined} role={syncStatus?.error||index?.state==='failed' ? 'alert' : 'status'}>
+            {syncing?'':index?.state==='failed'?indexMessage:syncStatus?.message||indexMessage}
+          </span>
+          <button className="sync-button" onClick={syncIndex} disabled={syncing||index?.state==='syncing'}>
             <Icon name="sync" size={16}/>{syncing ? '同步中…' : '更新索引'}
           </button>
         </div>
@@ -119,14 +151,15 @@ export default function Layout() {
         <QueryModeSwitch/>
         <div className="query-layout">
           <section id="query-form" role="tabpanel" aria-labelledby={`query-tab-${mode}`} className="query-main">
-            {mode === 'nl' ? <ConversationPanel key={queryKey}/> : <QueryContextPanel/>}
+            {mode === 'nl' ? <ConversationPanel/> : <QueryContextPanel/>}
             <SqlDraftPanel/>
           </section>
           <aside className="query-side" aria-label="查询信息">
-            {mode === 'nl' && <QueryContextPanel/>}
+            {mode==='nl'&&<SessionSidebar/>}
+            {mode === 'nl' && <AskQueryContext/>}
             {mode === 'sql' && <ResultPanel/>}
             {mode === 'nl' && <KnowledgeEvidence/>}
-            <RunHistorySidebar/>
+            <RunHistorySidebar sessionOnly={mode==='nl'}/>
           </aside>
         </div>
       </div> : Workspace ? <Workspace/> : <section className="empty-workspace">

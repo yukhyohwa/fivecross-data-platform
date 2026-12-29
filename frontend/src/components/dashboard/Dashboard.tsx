@@ -4,8 +4,9 @@ import Icon from '../layout/Icon';
 import {ResultAnalysis} from '../query/ResultPanel';
 import ComparisonReview from '../query/ComparisonReview';
 import Chart, {visibleColumns, type BoardViz} from './Chart';
+import SqlAdjustment from './SqlAdjustment';
 
-export type Widget = {id: string; title: string; question: string; portfolio?: boolean; comparison?: boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
+export type Widget = {id: string; title: string; question: string; sql?: string; portfolio?: boolean; comparison?: boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
 const VIZ_LABEL: Record<string, string> = {line: '折线', bar: '柱状', pie: '饼图', table: '表格'};
 
 export default function Dashboard() {
@@ -29,13 +30,13 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState(false);
   const [draftQuestion, setDraftQuestion] = useState<string|null>(null);
+  const [sqlEdit,setSqlEdit] = useState<{saved:string;sql:string;baseRunId:string}|null>(null);
   const [analysisRun, setAnalysisRun] = useState<string|null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<{id:string;message:string}|null>(null);
   const [form, setForm] = useState({title:w.title,viz:w.viz,mode:w.refresh.mode,time:w.refresh.time,strategy:w.refresh.strategy});
   useEffect(() => {
     let active = true; let timer: ReturnType<typeof setTimeout>;
-    setResult(null);
     const loop = async () => {
       try {
         const r = await api.get(`dashboards/${w.id}/result`);
@@ -48,6 +49,7 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
     return () => {active = false; clearTimeout(timer)};
   }, [w.id, w.last_run_id, tick]);
   const question = result?.question ?? w.question;
+  const savedSql = result?.sql ?? w.sql;
   const viz: BoardViz = result?.viz || w.viz;
   const columns: string[] = result?.columns || [];
   const strategy = result?.refresh_strategy ?? w.refresh.strategy;
@@ -78,9 +80,28 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
       setTick(t => t + 1);
     } catch (e: any) {setError(e.message)} finally {setBusy(false)}
   };
+  const adjustSql = async (sql:string) => {
+    if (!sqlEdit || !sql || sql===sqlEdit.saved.trim() || busy || adjusting || refreshing) return;
+    setBusy(true);setError('');
+    try {
+      await api.post(`dashboards/${w.id}/adjust`, {sql,base_run_id:sqlEdit.baseRunId});
+      setSqlEdit(null);
+      const adjustment={kind:'sql',state:'queued'};
+      setResult((current:any)=>current?{...current,adjustment}:current);
+      setTick(t=>t+1);
+    } catch (e:any) {setError(e.message)} finally {setBusy(false)}
+  };
+  const toggleSql = () => {
+    if (sqlEdit) {setSqlEdit(null);return}
+    const baseRunId=result?.sql_base_run_id ?? w.last_run_id;
+    if (!savedSql || !baseRunId) return;
+    setOpen(false);setDraftQuestion(null);
+    setSqlEdit({saved:savedSql,sql:result.adjustment?.sql||savedSql,baseRunId});
+  };
   const toggleSettings = () => {
-    setForm({title:w.title,viz:{...viz,columns:visibleColumns(viz,columns)},mode:w.refresh.mode,time:w.refresh.time,strategy});
+    setForm({title:w.title,viz:{...viz,columns:visibleColumns(viz,columns)},mode:w.refresh.mode,time:w.refresh.time,strategy:question?strategy:'sql'});
     setDraftQuestion(null);
+    setSqlEdit(null);
     setOpen(o => !o);
   };
   const changeViz = (changes: Partial<BoardViz>) => setForm(f => ({...f,viz:{...f.viz,...changes}}));
@@ -123,11 +144,11 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
     </div>
     <p className="board-meta">
       {w.refresh.mode === 'daily' ? `每天 ${w.refresh.time} 自动刷新` : '手动刷新'}
-      {' · '}{w.portfolio || w.comparison || strategy === 'ai' ? '按问题重新查询' : '重跑已保存 SQL'}
+      {' · '}{w.portfolio || w.comparison || (strategy === 'ai' && question) ? '按问题重新查询' : '重跑已保存 SQL'}
       {result?.finished_at && <> · 更新于 {String(result.finished_at).slice(0, 16).replace('T', ' ')}</>}
     </p>
     {error && <p role="alert">{error}</p>}
-    {adjusting && <p role="status" className="board-meta">正在按新问题取数，当前报表仍可查看。</p>}
+    {adjusting && <p role="status" className="board-meta">{result.adjustment.kind==='sql'?'正在运行改过的 SQL':'正在按新问题取数'}，当前报表仍可查看。</p>}
     {result?.adjustment?.state==='failed' && <p role="alert">调整失败。{result.adjustment.error}</p>}
     {result?.state === 'completed'
       ? <>
@@ -139,11 +160,16 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
         <Icon name="spark" size={15}/>{analyzing||result.analysis_pending?'解读中…':analysisVisible&&result.analysis?'收起分析解读':'分析解读'}
       </button>}
       {question&&<button type="button" disabled={!result||busy||adjusting||refreshing} aria-expanded={draftQuestion!==null}
-        onClick={() => {setOpen(false);setDraftQuestion(current => current===null ? result?.adjustment?.question || question : null)}}>调整查询</button>}
+        onClick={() => {setOpen(false);setSqlEdit(null);setDraftQuestion(current => current===null ? result?.adjustment?.question || question : null)}}>AI 调整查询</button>}
+      {savedSql&&!w.comparison&&!w.portfolio&&<button type="button" disabled={!result||busy||adjusting||refreshing}
+        aria-expanded={sqlEdit!==null} onClick={toggleSql}>调整 SQL</button>}
     </div>
     {analysisVisible&&result.analysis&&<ResultAnalysis analysis={result.analysis}/>}
     {analysisVisible&&analysisError?.id===result.run_id&&!result.analysis&&<p role="alert">{analysisError?.message}</p>}
     {w.comparison&&result?.state==='completed'&&<ComparisonReview key={result.run_id} id={result.run_id}/>}
+    {sqlEdit&&<SqlAdjustment saved={sqlEdit.saved} initial={sqlEdit.sql} busy={busy||adjusting||refreshing}
+      onSuggest={(sql,instruction)=>api.post(`dashboards/${w.id}/suggest-sql`,{sql,instruction,base_run_id:sqlEdit.baseRunId})}
+      onSubmit={sql=>void adjustSql(sql)} onCancel={()=>setSqlEdit(null)}/>}
     {draftQuestion!==null&&<form className="board-settings" onSubmit={e => {e.preventDefault();void adjust()}}>
       <label>查询问题<textarea rows={4} maxLength={16000} value={draftQuestion} onChange={e => setDraftQuestion(e.target.value)} disabled={busy}/></label>
       <p className="board-meta">可修改月份或指标，沿用当前数据范围。取数成功后更新这张看板及后续刷新使用的问题。</p>
@@ -176,7 +202,7 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
       </>}
       <label>刷新方式<select value={form.mode} onChange={e => setForm(f => ({...f, mode: e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>
       {form.mode === 'daily' && <label>每天几点<input type="time" value={form.time} onChange={e => setForm(f => ({...f, time: e.target.value}))}/></label>}
-      {!w.portfolio && !w.comparison && <label>刷新逻辑<select value={form.strategy} onChange={e => setForm(f => ({...f, strategy: e.target.value}))}><option value="sql">重跑已保存 SQL（不耗模型）</option><option value="ai">重问模型（日期窗口滚动）</option></select></label>}
+      {!w.portfolio && !w.comparison && <label>刷新逻辑<select value={form.strategy} onChange={e => setForm(f => ({...f, strategy: e.target.value}))}><option value="sql">重跑已保存 SQL（不耗模型）</option>{question&&<option value="ai">重问模型（日期窗口滚动）</option>}</select></label>}
       <div className="toolbar"><button className="primary" onClick={save} disabled={busy||adjusting||refreshing||!canSave}>保存设置</button><button onClick={() => setOpen(false)}>取消</button></div>
     </div>}
   </article>;

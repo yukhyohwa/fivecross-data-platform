@@ -6,6 +6,18 @@ from .core import Error, digest, now, safe_bytes
 
 DIALECTS = {'thinkingdata': 'trino', 'odps': 'maxcompute', 'hologres': 'hologres', 'local': 'duckdb'}
 PARSE_DIALECTS = {**DIALECTS, 'odps': 'hive', 'hologres': 'postgres'}
+TRIAL_ROUTE_FIELDS = ('source','region','project','game','version','category','asset_id','worksheet','sqlite_table')
+
+
+def sql_trial(store, review_id):
+    item=store.record(review_id,'promotion')
+    if item.get('curation')!='sql' or item['state']!='approved':
+        raise Error('只有审核通过的 SQL 才能通过知识库试跑。',409)
+    source_run=store.record(item['executed_run_id'],'run')
+    entry,raw=store.promotion_files(item)[0]
+    route={key:source_run.get(key) or '' for key in TRIAL_ROUTE_FIELDS}
+    return dict(review_id=review_id,title=item['title'],revision=item.get('revision',1),route=route,
+                sql=raw.decode('utf-8-sig'),sha256=entry['sha256'])
 
 
 def _run_pair(queries, run_id):
@@ -138,6 +150,7 @@ def draft(queries, run_id, kind):
         evidence['targets'] = [' / '.join(str(child['route'][key]) for key in ('game','version','edition','source','project')
                                           if child['route'].get(key))
                                for child in original['comparison_results'] if child.get('status')=='completed']
+        evidence['comparison_issues'] = (original.get('comparison_checks') or {}).get('issues', [])[:15]
     if kind == 'sql':
         if not executed.get('sql'):
             raise Error('这条记录没有单条执行 SQL。可从查询记录选择对应的子查询。', 409)
@@ -154,7 +167,7 @@ def draft(queries, run_id, kind):
                 date_window=plan.get('date_window',''), currency=plan.get('currency',''), evidence=evidence)
 
 
-def stage(queries, run_id, request):
+def _prepare(queries, run_id, request):
     from .ai import safe_text
     from .query import validate_sql
     from .routing import resolve, validate_tables
@@ -173,23 +186,54 @@ def stage(queries, run_id, request):
         validate_tables(text, executed, mapping)
         filename = 'query.sql'
         target = 'sql-library'
+        change = text.strip() != executed['sql'].strip()
+        candidate_evidence = _sql_evidence(text, route['source'])
     else:
         text = '# ' + title + '\n\n' + safe_text(store.text_field(request, 'text'))
         filename = 'method.md'
         target = 'cases'
+        change = False
+        candidate_evidence = {}
     raw = (text.rstrip()+'\n').encode('utf-8')
     if b'\0' in raw:
         raise Error('正文含无效字符')
+    return staged, title, filename, raw, target, change, candidate_evidence
+
+
+def preflight(queries, run_id, request):
+    staged, _, _, _, _, change, candidate_evidence = _prepare(queries, run_id, request)
+    return dict(kind=staged['kind'], sql_changed=change, evidence=candidate_evidence,
+                result_sha256=staged['result_sha256'])
+
+
+def stage(queries, run_id, request):
+    store = queries.store
+    kind = request.get('kind')
+    staged, title, filename, raw, target, change, candidate_evidence = _prepare(queries, run_id, request)
+    route = staged['route']
     checksum = digest(raw)
     quality = dict(game=route['game'] or '通用资料', version=route['version'] or '未指定版本',
-                   engine=route['source'] or '见来源查询', table='、'.join(staged['evidence'].get('tables',[])) or '见候选正文',
+                   engine=route['source'] or '见来源查询',
+                   table='、'.join((candidate_evidence if kind=='sql' else staged['evidence']).get('tables',[])) or '见候选正文',
                    date=staged['date_window'] or '见来源查询的日期范围',
                    currency=staged['currency'] or '见候选指标口径', exclusions='见候选正文',
                    verification_evidence='来源查询 ' + run_id)
     with store.lock:
+        revision_of = request.get('revision_of')
+        previous = None
+        if revision_of is not None:
+            previous = store.record(store.text_field(request,'revision_of'), 'promotion')
+            if previous['state'] != 'rejected' or previous.get('curation') != kind or previous.get('run_id') != run_id:
+                raise Error('只能从同一来源、同一类型的已退回记录重新提交。', 409)
+            if previous['provenance'][0]['sha256'] == checksum and previous['title'] == title:
+                raise Error('请根据退回意见修改名称或正文后再提交。', 409)
         for item in store.records('promotion'):
-            if (item.get('curation') == kind and item.get('run_id') == run_id and item['state'] != 'rejected'
-                    and item.get('title') == title and item['provenance'][0]['sha256'] == checksum):
+            if previous and item.get('revision_of') == previous['id']:
+                if item['title'] == title and item['provenance'][0]['sha256'] == checksum:
+                    return item
+                raise Error('这份退回记录已有后续版本，请打开后续版本处理。',409)
+            if (not previous and item.get('curation') == kind and item.get('run_id') == run_id
+                    and item['state'] != 'rejected' and item.get('title') == title and item['provenance'][0]['sha256'] == checksum):
                 return item
         candidate_id = uuid.uuid4().hex
         location = f'workspace/promotions/{candidate_id}/candidate'
@@ -197,11 +241,13 @@ def stage(queries, run_id, request):
         store.local(f'{location}/{filename}').write_bytes(raw)
         safe_bytes(store.root, f'{location}/{filename}')
         source = dict(file=filename, sha256=checksum, size=len(raw), source='run', source_path=run_id)
+        lineage = dict(revision_of=previous['id'], revision=previous.get('revision',1)+1) if previous else dict(revision=1)
         return store.save('promotion', dict(id=candidate_id, title=title, target=target, state='draft',
                           quality=quality, asset_ids=[], candidate_path=location, provenance=[source],
                           created_at=now(), updated_at=now(), review_note='', exports=[], curation=kind,
-                          route=route, run_id=run_id, executed_run_id=executed['id'],
-                          result_sha256=staged['result_sha256']))
+                          route=route, run_id=run_id, executed_run_id=staged['executed_run_id'],
+                          result_sha256=staged['result_sha256'], evidence=staged['evidence'],
+                          candidate_evidence=candidate_evidence, sql_changed=change, **lineage))
 
 
 def published(store):
@@ -222,5 +268,6 @@ def published(store):
             game=route['game'] or '__shared__', version=route['version'] or 'unversioned',
             data_source=route['source'], dialect=DIALECTS.get(route['source'], ''), title=item['title'],
             kind='reviewed-sql' if sql else 'reviewed-method', review_id=item['id'], run_id=item['run_id'],
-            reviewed=True, knowledge_category='sql' if sql else 'cases',
+            reviewed=True, knowledge_category='sql' if sql else 'cases', revision=item.get('revision',1),
+            sql_changed=bool(item.get('sql_changed')),
         )

@@ -1,6 +1,8 @@
 import {useEffect,useState} from 'react';
 import {useStore} from '../../stores/useStore';
+import {useActiveAsk} from '../../stores/askSessions';
 import {api} from '../../services/api';
+import {projectNameOf} from '../../services/projectNames';
 import Icon from '../layout/Icon';
 const PLATFORMS=[
  {key:'local',label:'Local-本地备份',source:'local',region:'local'},
@@ -10,6 +12,18 @@ const PLATFORMS=[
  {key:'mc-china',label:'Maxcomputer-China',source:'odps',region:'china'},
  {key:'holo-china',label:'Hologres-China',source:'hologres',region:'china'},
 ];
+export function AskQueryContext(){
+ const context=useActiveAsk()?.context??{};
+ return <section className="panel context">
+  <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
+  <div className="inferred-context" aria-label={context.project||context.targetCount?'已从问题识别':'待识别'}>
+   {context.targetCount!==undefined?<><strong>跨游戏查询</strong><small>{context.targetCount} 个查询目标</small></>:
+    <><div className="context-state"><span className={`status-dot${context.project?'':' pending'}`}/>{context.project?'已识别':'待识别'}</div>
+    {context.project?<><span>{[context.game&&projectNameOf(context.game),context.version,context.category,context.source].filter(Boolean).join(' · ')}</span>
+      <small>项目 {context.project}</small></>:<small>发送问题后识别游戏、版本和数据源。</small>}</>}
+  </div>
+ </section>;
+}
 export default function QueryContextPanel(){
  const s=useStore();const [connections,setConnections]=useState<any[]>([]);
  const [platform,setPlatform]=useState(()=>PLATFORMS.find(p=>p.source===s.source&&p.region===s.region)?.key||'');const [assets,setAssets]=useState<any[]>([]);const [backupReady,setBackupReady]=useState(false);
@@ -23,6 +37,15 @@ export default function QueryContextPanel(){
   api.sources().then(d=>setConnections(d.items||[])).catch(e=>s.add({kind:'error',text:e.message}));
   api.get('sources').then(d=>{const b=(d.items||[]).find((x:any)=>x.role==='backup');if(b){setBackupReady(true);api.assets(`source=${b.id}&kind=data&limit=200`).then(r=>setAssets((r.items||[]).filter((a:any)=>a.size<=128*1024*1024&&/\.(csv(\.gz)?|tsv|parquet|sqlite|sqlite3|db|xlsx)$/i.test(a.path)))).catch(()=>{})}}).catch(()=>{});
  },[]);
+ useEffect(()=>{
+  const id=s.asset_id;
+  if(!id||selectedAsset||s.source!=='local')return;
+  let active=true;
+  api.get(`assets/${encodeURIComponent(id)}`).then(asset=>{
+   if(active)setAssets(items=>items.some(item=>item.id===id)?items:[...items,asset]);
+  }).catch(()=>{});
+  return()=>{active=false};
+ },[s.asset_id,s.source,selectedAsset]);
  useEffect(()=>{
   if(s.mode!=='sql'||!workbookId)return;
   let active=true;
@@ -41,7 +64,7 @@ export default function QueryContextPanel(){
   let project='';
   if(p.source==='local')project='backup';
   else{const c=connections.find(x=>x.source===p.source&&x.region===p.region&&x.configured)||connections.find(x=>x.source===p.source&&x.region===p.region);project=c?.project||'';}
-  s.set({source:p.source,region:p.region,project,game:'',version:'',asset_id:'',worksheet:''});
+  s.set({source:p.source,region:p.region,project,game:'',version:'',asset_id:'',worksheet:'',sqlite_table:''});
  };
  // SQL workbench defaults to Thinkingdata-Global. The first pass may run before
  // /api/query-sources resolves, so refill the project once the list arrives.
@@ -52,18 +75,6 @@ export default function QueryContextPanel(){
   if(!p)return;
   if(!s.source||(!s.project&&p.source!=='local'))selectPlatform(key);
  },[s.mode,connections,platform]);
- if(s.mode==='nl'&&s.comparisonTargets!==null)return <section className="panel context">
-  <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
-  <div className="inferred-context"><strong>跨游戏查询</strong><small>{s.comparisonTargets} 个查询目标</small></div>
- </section>;
- if(s.mode==='nl')return <section className="panel context">
-  <div className="section-title"><h2><Icon name="context"/>查询上下文</h2></div>
-  <div className="inferred-context" aria-label={s.project?'已从问题识别':'待识别'}>
-   <div className="context-state"><span className={`status-dot${s.project?'':' pending'}`}/>{s.project?'已识别':'待识别'}</div>
-   {s.project?<><span>{s.game||'待识别'} · {s.version||'待识别'} · {s.category||'待识别'} · {s.source||'待识别'}</span><small>项目 {s.project}</small></>:
-    <small>从问题识别游戏、版本、业务分类和数据源。</small>}
-  </div>
- </section>;
  return <section className="panel context"><div className="section-title"><h2><Icon name="context"/>数据连接</h2></div>
   <div className="form-grid">
    <label>数据连接<select aria-label="数据连接" className={platform==='mc-global'?'select-muted':undefined} value={platform} onChange={e=>selectPlatform(e.target.value)}><option value="">请选择数据连接</option>{PLATFORMS.map(p=><option key={p.key} value={p.key} className={p.muted?'option-muted':undefined}>{p.label}</option>)}</select></label>

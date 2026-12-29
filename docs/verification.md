@@ -2,6 +2,13 @@
 
 Historical acceptance record. The ThinkingData IDE probes below predate the migration to AE CLI. The maintained front-end checks are under `tests/`.
 
+## 2026-12-05 数数验收
+
+- 韩国蜡笔小新项目 24 通过自然语言收入查询、UTC+9 参数、异步导出、CSV 校验和浏览器结果展示。
+- 数数中国项目 4 通过常量探针、`ta.v_event_4` 单日登录聚合、服务端 SQL ID 关联和全量 CSV 下载。
+
+验收范围限于上述两个项目及列出的查询场景。
+
 ## Executed checks
 
 - `.venv/Scripts/python.exe -B -m unittest discover -s tests -v`: **16 tests, 15 passed, one Windows symlink-permission skip**. Windows junction rejection passes. Receipt: `verification/query-tests.txt`.

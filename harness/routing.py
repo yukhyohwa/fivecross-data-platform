@@ -49,6 +49,17 @@ def validate_tables(sql, route, mapping=None):
     tree = sqlglot.parse_one(sql, read='trino')
     ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
     event_seen=False
+    product=(mapping or {}).get('product_id')
+    known={product,'g'+product,*(mapping or {}).get('product_aliases',[])} if product else set()
+    def product_filter(expr):
+        if isinstance(expr,exp.Paren):return product_filter(expr.this)
+        if isinstance(expr,exp.And):return product_filter(expr.left) or product_filter(expr.right)
+        if isinstance(expr,exp.Or):return product_filter(expr.left) and product_filter(expr.right)
+        if not isinstance(expr,(exp.EQ,exp.In)):return False
+        cols=list(expr.this.find_all(exp.Column))
+        values=expr.expressions if isinstance(expr,exp.In) else [expr.right]
+        return (len(cols)==1 and cols[0].name.lower() in ('applicationid','productid','lcxproductid','affcode')
+                and bool(values) and all(isinstance(v,exp.Literal) and v.this in known for v in values))
     for table in tree.find_all(exp.Table):
         if not table.db and table.name.lower() in ctes:
             continue
@@ -57,6 +68,11 @@ def validate_tables(sql, route, mapping=None):
         identity = (match or dim)
         if identity and identity.group(1) != str(expected):
             raise Error('SQL physical table violates the registered project/version route', 422)
-        if re.fullmatch(r'v_event_'+re.escape(str(expected)),table.name,re.I):event_seen=True
+        if re.fullmatch(r'v_event_'+re.escape(str(expected)),table.name,re.I):
+            event_seen=True
+            select=table.find_ancestor(exp.Select)
+            where=select.args.get('where') if select else None
+            if product and (not where or not product_filter(where.this)):
+                raise Error('共享数数项目的事件表必须在 WHERE 中限定产品 '+product,422)
     if route.get('auto') and route.get('category') in ('payment','kpi','event') and not event_seen:
         raise Error('Business query has no physical event-table evidence; constant historical answers cannot be executed',422)

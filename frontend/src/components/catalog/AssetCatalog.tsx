@@ -2,19 +2,18 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {api} from '../../services/api';
 import {useStore} from '../../stores/useStore';
 import Icon from '../layout/Icon';
+import ProjectAvatar from './ProjectAvatar';
+import SourceWorkspace from '../workspaces/SourceWorkspace';
 import {projectNameOf as nameOf} from '../../services/projectNames';
+import {openSqlTrial} from '../../services/sqlTrial';
 const methodLayer='reviewed-method';
 const trackingLayer='tracking';
 const scheduleLayer='event-schedule';
 const metricsLayer='metrics';
-const labels:Record<string,string>={database:'游戏知识库',methodology:'泛知识与方法论',cases:'分析案例',sql:'参考 SQL',tracking:'埋点文档',[scheduleLayer]:'活动日程表',[metricsLayer]:'指标库',[methodLayer]:'分析方法'};
+const labels:Record<string,string>={database:'游戏知识库',methodology:'泛知识与方法论',cases:'分析案例',sql:'参考 SQL',tracking:'埋点文档',[scheduleLayer]:'活动日程表',[metricsLayer]:'指标库',[methodLayer]:'分析方法',reviewed:'知识沉淀'};
 const isTracking=(asset:any)=>asset.kind==='tracking-document'||asset.knowledge_category===trackingLayer;
 const labelOf=(asset:any)=>labels[isTracking(asset)?trackingLayer:asset.knowledge_category===metricsLayer?metricsLayer:[methodLayer,scheduleLayer].includes(asset.kind)?asset.kind:asset.layer]||'资料';
 type SourceCategory={id:string;label:string;total:number};
-const illustratedGames = new Set([
-  'bleach', 'captain_tsubasa', 'crayon_shinchan', 'jump_assemble', 'kochikame', 'kurokos_basketball',
-  'new_three_kingdoms', 'saint_seiya2', 'saint_seiya3', 'slam_dunk', 'street_rivals',
-]);
 const sourceLogos:Record<string,string>={
   odps:'/source-icons/alibaba-cloud.png',
   hologres:'/source-icons/alibaba-cloud.png',
@@ -26,14 +25,6 @@ function SourceAvatar({source}:{source:string}){
   return <span className={`project-avatar data-source-avatar data-source-${source}`} aria-hidden="true">
     {logo?<img src={logo} alt="" width={27} height={27} decoding="async"/>
       :<Icon name={source==='local'?'assets':source==='mixed'?'evidence':'sources'} size={21}/>}
-  </span>;
-}
-
-function Avatar({g}:{g:string}){
-  return <span className={g==='bleach'?'project-avatar project-avatar-bleach':'project-avatar'} aria-hidden="true">
-    {illustratedGames.has(g)
-      ? <img src={`/project-icons/${g}.webp`} alt="" width={48} height={48} decoding="async"/>
-      : <Icon name={g==='__tracking_validation__'?'context':'assets'} size={21}/>}
   </span>;
 }
 
@@ -61,7 +52,11 @@ export default function AssetCatalog(){
   const [offset,setOffset]=useState(0);const [error,setError]=useState('');
   const [loading,setLoading]=useState(false);
   const [preview,setPreview]=useState<any>(null);const limit=100;
+  const [openingTrial,setOpeningTrial]=useState(false);
   const focus=useStore(s=>s.knowledgeFocus);
+  const view=useStore(s=>s.knowledgeView);
+  const revision=useStore(s=>s.knowledgeRevision);
+  const setView=(knowledgeView:'projects'|'sources')=>useStore.getState().set({knowledgeView});
   const request=useRef(0);
   const previewRequest=useRef(0);
   useEffect(()=>{
@@ -69,11 +64,12 @@ export default function AssetCatalog(){
     api.get('knowledge/projects').then(d=>{if(active){setProjects(d.items||[]);setSources(d.data_sources||[])}}).catch(e=>{if(active)setError(e.message)})
       .finally(()=>{if(active)setLoadingProjects(false)});
     return()=>{active=false};
-  },[]);
-  const load=async(next=0,g=game,l=layer,query=q,source=engine)=>{
+  },[revision]);
+  const load=async(next=0,g=game,l=layer,query=q,source=engine,background=false)=>{
     const requestId=++request.current;
     ++previewRequest.current;
-    setPreview(null);setLoading(true);setError('');
+    if(!background){setPreview(null);setLoading(true)}
+    setError('');
     try{
       const params=new URLSearchParams({q:query,layer:l,game:g,engine:source,limit:String(limit),offset:String(next)});
       let result=await api.get(`knowledge?${params}`);
@@ -87,11 +83,22 @@ export default function AssetCatalog(){
           `${item.title||''} ${item.collection_label||''} ${item.source_path}`.toLowerCase().includes(needle));
         result={items:items.slice(next,next+limit),total:items.length};
       }
-      if(requestId===request.current){setData(result);setOffset(next)}
+      if(requestId===request.current){
+        if(background&&next>=result.total&&next>0){
+          void load(Math.max(0,Math.floor((result.total-1)/limit)*limit),g,l,query,source,true);
+          return;
+        }
+        setData(result);setOffset(next);
+        if(background)setPreview((previous:any)=>previous&&!result.items?.some((item:any)=>item.id===previous.id)
+          ?{...previous,stale:true}:previous);
+      }
     }catch(e:any){if(requestId===request.current)setError(e.message)}
     finally{if(requestId===request.current)setLoading(false)}
   };
-  const openCategory=(g:string,source='',category='')=>{setGame(g);setEngine(source);setLayer(category);setQ('');setMode('list');void load(0,g,category,'',source)};
+  useEffect(()=>{
+    if(view==='projects'&&(game||engine||layer===methodLayer||layer===metricsLayer))void load(offset,game,layer,q,engine,true);
+  },[revision]);
+  const openCategory=(g:string,source='',category='')=>{setView('projects');setGame(g);setEngine(source);setLayer(category);setQ('');setMode('list');void load(0,g,category,'',source)};
   const back=()=>{++request.current;++previewRequest.current;setGame('');setEngine('');setLayer('');setData({items:[],total:0});setPreview(null);setError('');setLoading(false)};
   const open=async(id:string)=>{
     const requestId=++previewRequest.current;
@@ -116,15 +123,22 @@ export default function AssetCatalog(){
   const matching=projects.filter(p=>`${p.game} ${projectName(p)}`.toLowerCase().includes(projectSearch.trim().toLowerCase()));
   const projectCards=(items:any[])=><div className="catalog-card-grid">{items.map(p=>{
     const summary=Object.entries(p.by_layer||{}).filter(([l,n])=>labels[l]&&n).map(([l,n])=>`${labels[l]} ${n}`);
-    return <CatalogCard key={p.game} avatar={<Avatar g={p.game}/>} title={projectName(p)}
+    return <CatalogCard key={p.game} avatar={<ProjectAvatar game={p.game}/>} title={projectName(p)}
       summary={summary.length?summary:[p.total?`${p.total} 项资料`:'暂无资料']}
       onOpen={()=>openCategory(p.game,'',p.by_layer?.[trackingLayer]===p.total?trackingLayer:'')}/>;
   })}</div>;
   const games=matching.filter(p=>!p.game.startsWith('__'));
   const shared=matching.filter(p=>p.game.startsWith('__'));
   const relatedProjects: string[] = projects.find(p=>p.game===game)?.related_projects || [];
-  if(!game&&!engine&&!allMethods&&!allMetrics)return <section className="catalog">
-    <div className="section-title"><h1>知识库</h1><span>{projects.reduce((n,p)=>n+p.total,0)} 项资料</span></div>
+  if(view==='sources'||(!game&&!engine&&!allMethods&&!allMetrics))return <section className="catalog">
+    <div className="section-title"><h1>知识库</h1>{view==='projects'&&<span>{projects.reduce((n,p)=>n+p.total,0)} 项资料</span>}</div>
+    <div className="mode-switch catalog-switch" role="group" aria-label="知识库视图">
+      <button type="button" className={view==='projects'?'selected':undefined} aria-pressed={view==='projects'}
+        onClick={()=>{back();setView('projects')}}><Icon name="assets" size={16}/>资料目录</button>
+      <button type="button" className={view==='sources'?'selected':undefined} aria-pressed={view==='sources'}
+        onClick={()=>{back();setView('sources')}}><Icon name="sources" size={16}/>资料来源</button>
+    </div>
+    {view==='sources'?<SourceWorkspace onOpenProject={(project,category)=>openCategory(project,'',category)}/>:<>
     <div className="toolbar catalog-shortcuts">
       {projects.length>0&&<input className="project-search" aria-label="搜索项目" value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="搜索游戏或资料库名称"/>}
       <button onClick={()=>openCategory('','',methodLayer)}>分析方法</button>
@@ -149,11 +163,13 @@ export default function AssetCatalog(){
         avatar={<SourceAvatar source={source.id}/>} title={source.label} summary={[`${source.total} 项资料`]}
         onOpen={()=>openCategory('',source.id)}/>)}</div>
     </section>}
+    </>}
   </section>;
   return <section className="catalog">
-    <div className="section-title">{game?<Avatar g={game}/>:engine&&<SourceAvatar source={engine}/>}<h1>{allMethods||allMetrics?labels[layer]:game?projectName(projects.find(p=>p.game===game)||{game}):sources.find(s=>s.id===engine)?.label}</h1><span>{data.total} 项资料</span><button onClick={back}>← 知识库</button></div>
+    <div className="section-title">{game?<ProjectAvatar game={game}/>:engine&&<SourceAvatar source={engine}/>}<h1>{allMethods||allMetrics?labels[layer]:game?projectName(projects.find(p=>p.game===game)||{game}):sources.find(s=>s.id===engine)?.label}</h1><span>{data.total} 项资料</span><button onClick={back}>← 知识库</button></div>
     {relatedProjects.length>0&&<div className="toolbar"><b>涉及项目</b>{relatedProjects.map(project=>
-      <button key={project} onClick={()=>openCategory(project)}>{nameOf(project)}</button>)}</div>}
+      <button className="mini-project-button" key={project} aria-label={nameOf(project)} title={nameOf(project)}
+        onClick={()=>openCategory(project)}><ProjectAvatar game={project} compact/></button>)}</div>}
     <div className="toolbar catalog-toolbar">
       <input aria-label="搜索资料" value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')load(0)}} placeholder="搜索路径、业务口径或方法论"/>
       {!allMethods&&!allMetrics&&<select aria-label="资料分类" value={layer} onChange={e=>{setLayer(e.target.value);load(0,game,e.target.value)}}><option value="">全部分类</option>{Object.entries(labels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}
@@ -167,9 +183,15 @@ export default function AssetCatalog(){
       <div className="toolbar">
         <b>{preview.title||preview.source_path}</b>
         {preview.download&&!preview.stale&&<a href={preview.download} download>下载验收 Excel</a>}
+        {preview.review_id&&<button onClick={()=>useStore.getState().set({workspace:'promotions',reviewFocus:preview.review_id})}>查看审核记录</button>}
+        {preview.kind==='reviewed-sql'&&preview.review_id&&!preview.stale&&<button disabled={openingTrial}
+          onClick={()=>{setOpeningTrial(true);void openSqlTrial(preview.review_id).catch(e=>setError(e.message)).finally(()=>setOpeningTrial(false))}}>
+          带入 SQL 工作台试跑
+        </button>}
         <button onClick={()=>setPreview(null)}>关闭预览</button>
       </div>
       <p>{preview.kind===scheduleLayer?`${nameOf(preview.game)} ${preview.version==='tw'?'繁体':preview.version} · 项目 ${preview.provider_project} · ${preview.table.rows.length} 条活动`:preview.review_id?'来自已审核的查询记录':preview.historical_case?'历史案例：方法与口径供参考，历史数字不代表本次结果。':preview.reviewed?'业务整理稿，原文件只读保留；外部参数不作为当前游戏默认规则。':labelOf(preview)}</p>
+      {preview.review_id&&<p>第 {preview.revision||1} 版{preview.sql_changed?' · SQL 经过编辑，来源结果仅对应原稿。':''}</p>}
       {preview.stale&&<p role="alert">源文件已变化，请同步资料后再使用。</p>}
       <small>来源：{preview.source} · 正文 SHA-256：{preview.sha256}{preview.source_sha256&&<> · 原文件 SHA-256：{preview.source_sha256}</>}</small>
       {preview.table?<div className="table-scroll" role="region" aria-label="活动日程明细" tabIndex={0}>

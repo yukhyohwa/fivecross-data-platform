@@ -159,14 +159,17 @@ class Dashboards:
             exec_run = self._exec_run(run)
             if exec_run.get('state') == 'completed':
                 columns = self.queries.preview(exec_run['id'])['columns']
-                if w['viz']['type'] != 'table':
-                    try:
-                        self._viz(w['viz'], columns)
-                    except Error:
+                try:
+                    self._viz(w['viz'], columns)
+                except Error:
+                    if w['viz']['type']=='table':
+                        w['viz'] = dict(type='table', x='', y=[])
+                    else:
                         w['viz'] = _default_viz(columns)
-                w.update(question=adjustment['question'], sql=exec_run.get('sql', ''),
+                sql_adjustment=adjustment.get('kind')=='sql'
+                w.update(question=w['question'] if sql_adjustment else adjustment['question'], sql=exec_run.get('sql', ''),
                          last_run_id=run['id'], last_status='completed', last_run_at=now())
-                w['refresh']['strategy'] = 'ai'
+                w['refresh']['strategy'] = 'sql' if sql_adjustment else 'ai'
                 del w['adjustment']
                 w['updated_at'] = now()
                 self.store.save('dashboard', w)
@@ -222,19 +225,47 @@ class Dashboards:
         return self.ai.auto_query(request)['run_id']
 
     def adjust(self, wid, d):
-        question = self.store.text_field(d, 'question')
+        if ('sql' in d)==('question' in d):
+            raise Error('请提交一条 SQL 或一个查询问题。')
         with self.lock:
             w = self.get(wid)
-            if not w.get('question'):
-                raise Error('仅从自然语言查询保存的报表可以调整问题。', 409)
-            if question == w['question']:
-                raise Error('请先修改查询问题。')
             if self._busy(w):
                 raise Error('这份报表正在取数，请稍后再调整。', 409)
-            rid = self._ask(w, question)
-            w.update(adjustment=dict(question=question, run_id=rid, state='queued'), updated_at=now())
+            if 'sql' in d:
+                if not w.get('sql') or w.get('comparison') or w.get('portfolio'):
+                    raise Error('这份报表没有一条可直接编辑的 SQL。',409)
+                if 'base_run_id' in d and d['base_run_id']!=w.get('last_run_id'):
+                    raise Error('报表已更新，请重新打开 SQL 编辑器。',409)
+                sql=d['sql']
+                if isinstance(sql,str) and sql.strip()==w['sql'].strip():
+                    raise Error('请先修改 SQL。')
+                run=self.queries.submit(dict(w['route'],sql=sql,title=w['title'],execution_confirmed=True))
+                rid=run['id']
+                adjustment=dict(kind='sql',sql=run['sql'])
+            else:
+                question=self.store.text_field(d,'question')
+                if not w.get('question'):
+                    raise Error('这份报表尚未保存自然语言问题，请使用调整 SQL。',409)
+                if question==w['question']:
+                    raise Error('请先修改查询问题。')
+                rid=self._ask(w,question)
+                adjustment=dict(kind='ai',question=question)
+            w.update(adjustment=dict(adjustment,run_id=rid,state='queued'),updated_at=now())
             self.store.save('dashboard', w)
             return dict(run_id=rid, status='queued')
+
+    def suggest_sql(self, wid, d):
+        instruction=self.store.text_field(d,'instruction')
+        if len(instruction)>2000:
+            raise Error('调整提示词最多 2000 字。')
+        with self.lock:
+            w=self.get(wid)
+            if not w.get('sql') or w.get('comparison') or w.get('portfolio'):
+                raise Error('这份报表没有一条可直接编辑的 SQL。',409)
+            if d.get('base_run_id')!=w.get('last_run_id'):
+                raise Error('报表已更新，请重新打开 SQL 编辑器。',409)
+            sql=d.get('sql',w['sql'])
+        return self.ai.suggest_sql_edits(sql,instruction,w['route'])
 
     def refresh(self, wid):
         with self.lock:
@@ -252,7 +283,8 @@ class Dashboards:
 
     def result(self, wid):
         w = self.get(wid)
-        info = dict(question=w['question'], refresh_strategy=w['refresh']['strategy'], adjustment=w.get('adjustment'))
+        info = dict(question=w['question'], sql=w.get('sql',''), sql_base_run_id=w.get('last_run_id'),
+                    refresh_strategy=w['refresh']['strategy'], adjustment=w.get('adjustment'))
         if not w.get('last_run_id'):
             return dict(state='empty', **info)
         run = self.store.record(w['last_run_id'], 'run')

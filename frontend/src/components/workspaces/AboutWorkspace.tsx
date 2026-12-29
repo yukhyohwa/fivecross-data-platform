@@ -111,7 +111,7 @@ export default function AboutWorkspace() {
             <div><dt>日期与缺口</dt><dd>历史数据按备份文档的开服日和实际覆盖范围判断。缺少记录的日期保留为未知。</dd></div>
             <div><dt>金额与粒度</dt><dd>使用字段定义标注币种。日收入优先取每日整体行，避免重复叠加系统或国家维度。</dd></div>
           </dl>
-          <button className="quiet-button about-inline-action" onClick={() => open('sources')}>打开外部数据<Icon name="arrowRight" size={15}/></button>
+          <button className="quiet-button about-inline-action" onClick={() => set({workspace:'assets',knowledgeView:'sources'})}>查看资料来源<Icon name="arrowRight" size={15}/></button>
         </section>
 
         <section id="about-settings" className="about-chapter">

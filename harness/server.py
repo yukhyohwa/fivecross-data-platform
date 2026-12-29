@@ -36,6 +36,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/knowledge/projects':
                 from .knowledge import projects as knowledge_projects
                 out=knowledge_projects(s)
+            elif path=='/api/knowledge/status':
+                out=self.server.knowledge_sync.status()
             elif path.startswith('/api/knowledge/') and len(path.split('/'))==5 and path.endswith('/download'):
                 from .knowledge import download_workbook
                 name, data = download_workbook(s, path.split('/')[3])
@@ -62,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/dashboards':out=self.server.dashboards.list()
             elif len(path.split('/'))==5 and path.startswith('/api/dashboards/') and path.endswith('/result'):out=self.server.dashboards.result(path.split('/')[3])
             elif path=='/api/query-sources':out=dict(items=self.server.queries.sources())
-            elif path=='/api/runs':out=dict(items=s.records('run'))
+            elif path=='/api/runs':out=dict(items=s.run_history())
             elif path=='/api/method-cases':out=dict(items=s.records('method_case'))
             elif path.startswith('/api/runs/'):
                 parts=path.strip('/').split('/');q=self.server.queries
@@ -88,6 +90,16 @@ class Handler(BaseHTTPRequestHandler):
                 items=s.records('promotion' if path.endswith('promotions') else 'task');out=dict(items=items,total=len(items))
             elif path.startswith('/api/promotions/') and len(path.split('/'))==4:
                 out=s.promotion_detail(path.split('/')[-1])
+                if out.get('curation')=='sql' and out['state']=='approved':
+                    out['trials']=[{key:run.get(key) for key in ('id','state','created_at','finished_at','knowledge_trial')}
+                                   for run in s.records('run') if (run.get('knowledge_trial') or {}).get('review_id')==out['id']][:10]
+                if out.get('curation') and 'evidence' not in out:
+                    from .curation import draft
+                    try:out['evidence']=draft(self.server.queries,out['run_id'],out['curation'])['evidence']
+                    except (Error,OSError):pass
+            elif path.startswith('/api/promotions/') and len(path.split('/'))==5 and path.endswith('/sql-trial'):
+                from .curation import sql_trial
+                out=sql_trial(s,path.split('/')[3])
             elif not path.startswith('/api/'):
                 # Prefer the Harness-local Vite build. Never serve arbitrary paths.
                 rel=path.lstrip('/')
@@ -135,23 +147,31 @@ class Handler(BaseHTTPRequestHandler):
             elif parts==['api','dashboards']:out=self.server.dashboards.create(d);status=201
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='refresh':out=self.server.dashboards.refresh(parts[2])
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='adjust':out=self.server.dashboards.adjust(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='suggest-sql':out=self.server.dashboards.suggest_sql(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='update':out=self.server.dashboards.update(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='delete':out=self.server.dashboards.delete(parts[2])
             elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='stop':out=self.server.queries.stop(parts[2])
+            elif parts==['api','runs','history','clear']:out=s.clear_run_history()
+            elif parts==['api','runs','history','restore']:out=s.restore_run_history()
+            elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='star':out=s.star_run(parts[2],d.get('starred'))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='analyze':out=self.server.ai.analyze(parts[2],d.get('question',''))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='review':out=self.server.ai.review_comparison(parts[2],d.get('use_model') is True)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='validate':out=self.server.queries.validate(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='promote':out=self.server.queries.promote(parts[2],d);status=201
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='extract':
-                from .curation import stage
-                out=stage(self.server.queries,parts[2],d);status=201
+                from .curation import preflight,stage
+                if d.get('check_only') is True:out=preflight(self.server.queries,parts[2],d)
+                else:out=stage(self.server.queries,parts[2],d);status=201
             elif parts==['api','scan']:out=s.scan()
             elif parts==['api','knowledge','sync']:
-                from .knowledge import build
-                out=build(s)
+                out=self.server.knowledge_sync.check(force=True)
+                if out['state']=='failed':status=409
             elif parts==['api','promotions']:out=s.promote(d);status=201
             elif parts==['api','tasks']:out=s.task(d);status=201
-            elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='review':out=s.review(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='review':
+                out=s.review(parts[2],d)
+                if out.get('curation') and out['state']=='approved':self.server.knowledge_sync.mark_reviewed()
             elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='export':out=s.export(parts[2])
             else:raise Error('Route not found',404)
             self.send_json(out,status)
@@ -164,16 +184,23 @@ class Handler(BaseHTTPRequestHandler):
                     if 0<remaining<=MAX_BODY:
                         self.connection.settimeout(.5);self.rfile.read(remaining)
                 except (ValueError,OSError,TimeoutError):pass
-            self.send_json(dict(error=str(e)),e.status)
+            diagnostics=getattr(e,'diagnostics',None)
+            self.send_json(dict(error=diagnostics['message'],model_diagnostics=diagnostics)
+                           if diagnostics else dict(error=str(e)),e.status)
         except (OSError,ValueError,TypeError):self.send_json(dict(error='Invalid request or unavailable local file'),400)
         except Exception:self.send_json(dict(error='Internal error'),500)
     def do_OPTIONS(self):self.send_json(dict(error='CORS is not enabled'),403)
 
-def make_server(store=None,port=8770):
+def make_server(store=None,port=8770,*,auto_knowledge=False):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True;server.store=store or Store();server.queries=Queries(server.store)
+    server.queries.recover_interrupted_runs()
     from .ai import AI
     server.ai=AI(server.store,server.queries);server.queries.ai=server.ai
     from .dashboards import Dashboards,start_scheduler
     server.dashboards=Dashboards(server.store,server.queries,server.ai)
     server.scheduler=start_scheduler(server.dashboards)
+    from .knowledge_sync import KnowledgeSync
+    server.knowledge_sync=KnowledgeSync(server.store)
+    if auto_knowledge:
+        server.knowledge_sync.start()
     return server

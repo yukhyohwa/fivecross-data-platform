@@ -11,13 +11,13 @@ CATEGORIES={'kpi':('kpi','retention','active','dau','留存','活跃'),'event':(
 PROJECT_ALIASES={'crayon_shinchan':('crayon_shinchan','crayon shinchan','shinchan','蜡笔小新','蠟筆小新','小新'),
                  'kochikame':('kochikame','乌龙派出所','烏龍派出所','乌龙','烏龍'),
                  'bleach':('bleach','死神','境界'),
-                 'captain_tsubasa':('captain_tsubasa','captain tsubasa','足球小将'),
+                 'captain_tsubasa':('captain_tsubasa','captain tsubasa','足球小将','队长小翼','足小'),
                  'slam_dunk':('slam_dunk','slam dunk','灌篮高手','灌篮'),
                  'jump_assemble':('jump_assemble','jump assemble','jump','漫画群星','漫畫群星'),
                  'kurokos_basketball':('kurokos_basketball','黑子的篮球','黑子的籃球','黑篮','黑籃','黑子'),
                  'new_three_kingdoms':('new_three_kingdoms','新三国','新三国志','新三國志'),
                  'saint_seiya2':('saint_seiya2','圣斗士星矢2','圣斗士星矢 2','聖鬥士星矢2'),
-                 'saint_seiya3':('saint_seiya3','圣斗士星矢3','圣斗士星矢 3','聖鬥士星矢3'),
+                 'saint_seiya3':('saint_seiya3','星矢3','星矢 3'),
                  'street_rivals':('street_rivals','街头篮球','街頭籃球','街篮','全明星街球派对','全明星街球派對')}
 REGION_VERSIONS={'韩国':'kr','韓國':'kr','韩服':'kr','韓服':'kr','korea':'kr','kr':'kr','台湾':'tw','台灣':'tw','臺灣':'tw','台服':'tw','繁体':'tw','繁體':'tw','繁中':'tw','taiwan':'tw','tw':'tw','tc':'tw','中国':'cn','中國':'cn','国服':'cn','國服':'cn','简体':'cn','簡體':'cn','简中':'cn','china':'cn','cn':'cn','日本':'jp','日服':'jp','japan':'jp','jp':'jp'}
 ACTIVE_TERMS=('dau','mau','au','活跃','活躍','日活','周活','月活')
@@ -50,6 +50,14 @@ def mentions(question, term):
     return re.search(r'(?<![a-z0-9_])'+re.escape(term.lower())+r'(?![a-z0-9_])',question) is not None
 
 
+def focused_kpi_request(question, category):
+    question=question.lower()
+    return (category in ('kpi','payment')
+            and not any(mentions(question,term) for term in METRIC_CATEGORIES['event'])
+            and (category=='kpi' or re.search(r'本月|上月|当月|月度|分日|每日|每天|\d+\s*月|\bavg_(?:daily_)?(?:dau|nuu?)\b',question)
+                 or any(mentions(question,term) for term in METRIC_CATEGORIES['kpi'])))
+
+
 class Retrieval:
     def __init__(self,store):self.store=store
     def projects(self):
@@ -74,6 +82,8 @@ class Retrieval:
     def detect(self,question):
         q=question.lower()
         games=[p for p in self.projects() if any(mentions(q,a) for a in PROJECT_ALIASES.get(p,(p,)))]
+        if '星矢' in q and not set(games)&{'saint_seiya2','saint_seiya3'} and 'saint_seiya2' in self.projects():
+            games.append('saint_seiya2')
         versions=sorted({v for term,v in REGION_VERSIONS.items() if mentions(q,term)})
         categories=[c for c,terms in METRIC_CATEGORIES.items() if any(mentions(q,t) for t in terms)]
         # A reference to KPI SQL alone does not turn a revenue request into a second metric.
@@ -117,9 +127,9 @@ class Retrieval:
         explicit_region = d.get('region') or region_hint(q)
         from .routing import mappings
         if source != 'local' and (games or project) and (project or not any(word in q for word in HISTORY_WORDS)):
-            routes = [entry for entry in mappings(self.store.root)
-                      if (not games or entry['game'] in games)
-                      and (not versions or entry['version'] in versions)
+            game_routes = [entry for entry in mappings(self.store.root) if not games or entry['game'] in games]
+            routes = [entry for entry in game_routes
+                      if (not versions or entry['version'] in versions)
                       and (not source or entry['source']==source)
                       and (not explicit_region or entry['region']==explicit_region)
                       and (not project or project==str(entry['project']))]
@@ -135,6 +145,10 @@ class Retrieval:
                 if source:partial['source']=source
                 message = f'项目 {project} 的已登记连接和当前条件未唯一匹配。请确认该项目的数据源或区服。'
                 return dict(inferred=False,partial_route=partial,clarification={'message':message})
+            if len(games)==len(versions)==1 and game_routes and not any(entry['version']==versions[0] for entry in game_routes):
+                available='、'.join(sorted({entry['version'].upper() for entry in game_routes}))
+                message=f'该游戏没有已登记的 {versions[0].upper()} 版本。可查询版本为 {available}，请确认是否改用该范围。'
+                return dict(inferred=False,partial_route=dict(game=games[0],category=category),clarification={'message':message})
         if source: sources=[source]
         else:
             # Jump CN is a China ThinkingData TA route (event4), not ODPS.
@@ -168,7 +182,7 @@ class Retrieval:
         mapped=resolve(self.store.root,dict(game=game,version=version,source=source,region=region))
         if mapped:route_project=str(mapped['project'])
         return {'inferred':True,'game':game,'version':version,'category':category,'source':source,'region':region,'project':route_project,'adapter':'cli' if source=='thinkingdata' else None,'evidence':{'aliases':list(PROJECT_ALIASES.get(game,(game,))),'region_version':version,'metric':category,'source_rule':'Jump 中国 → ThinkingData CLI event4；其他韩国/台湾/日本等海外版本 → ThinkingData CLI；其他中国版本 → configured ODPS'}}
-    def search(self,d):
+    def search(self,d,*,profile='default'):
         inferred=None
         question=str(d.get('question',''))
         if d.get('mode')=='nl' and question and not all(d.get(k) for k in ('game','version','category','source')):
@@ -196,13 +210,16 @@ class Retrieval:
         project=str(mapping.get('event_project') or (requested_project
                     if requested_project.isdigit() and source in ('thinkingdata','') else ''))
         if ks['ready']:
-            items=knowledge_search(self.store,game,version,category,query,source,project,question)
+            items=knowledge_search(self.store,game,version,category,query,source,project,question,profile=profile)
             # Database rules are always first; methodology is deliberately sanitized.
             # Preserve candidates from every layer even when one layer has many hits.
             selected=[]
             for layer in ('database','methodology','cases','sql'):
                 selected.extend([x for x in items if x['layer']==layer][:15])
-            return dict(game=game,version=version,category=category,source=d.get('source',''),region=d.get('region',''),project=d.get('project',''),adapter=(inferred or {}).get('adapter'),inferred=inferred,tier='four-layer managed knowledge',layers=['database','methodology','cases','sql'],fallback_reason=None,unconfirmed=['Knowledge is evidence; validate mappings against live schema','SQL remains editable and must be user-reviewed'],items=selected,total=len(items),knowledge=ks)
+            return dict(game=game,version=version,category=category,source=d.get('source',''),region=d.get('region',''),project=d.get('project',''),adapter=(inferred or {}).get('adapter'),inferred=inferred,tier='four-layer managed knowledge',profile=profile,layers=['database','methodology','cases','sql'],fallback_reason=None,unconfirmed=['Knowledge is evidence; validate mappings against live schema','SQL remains editable and must be user-reviewed'],items=selected,total=len(items),knowledge=ks)
+        if profile=='kpi_focused':
+            return dict(game=game,version=version,category=category,source=source,region=d.get('region',''),
+                        project=requested_project,profile=profile,items=[],total=0,knowledge=ks)
         with self.store.db() as db:
             rows=[dict(r) for r in db.execute("SELECT id,source,path,kind,sha256,preview_available FROM assets WHERE kind IN ('sql','document') AND preview_available=1")]
         scoped=[]

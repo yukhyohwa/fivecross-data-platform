@@ -94,7 +94,9 @@ class Store:
             db.executescript('''CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,source TEXT,path TEXT,name TEXT,kind TEXT,size INTEGER,mtime_ns INTEGER,sha256 TEXT,preview_available INTEGER,metadata_only INTEGER,text TEXT);
             CREATE INDEX IF NOT EXISTS assets_source ON assets(source);
             CREATE TABLE IF NOT EXISTS health(id TEXT PRIMARY KEY,body TEXT);
-            CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,type TEXT,body TEXT);''')
+            CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,type TEXT,body TEXT);
+            CREATE TABLE IF NOT EXISTS run_history(run_id TEXT PRIMARY KEY,starred INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0);''')
     def local(self, rel):
         return safe_path(self.root,rel,False)
     @contextmanager
@@ -112,11 +114,15 @@ class Store:
         d=dict(row); d.pop('text',None)
         d['preview_available']=bool(d['preview_available']); d['metadata_only']=bool(d['metadata_only'])
         return d
-    def scan(self):
+    def scan(self, source_ids=None):
         with self.lock, self.db() as db:
             old={r['id']:dict(r) for r in db.execute('SELECT * FROM assets')}
-            seen=set(); added=updated=0
+            selected={source['id'] for source in self.sources} if source_ids is None else set(source_ids)
+            seen={aid for aid,asset in old.items() if source_ids is not None and asset['source'] not in selected}
+            added=updated=0
             for source in self.sources:
+                if source['id'] not in selected:
+                    continue
                 sid=source['id']; root=native_path(source['root']); count=0; errors=[]
                 health=dict(source,status='ok',asset_count=0,last_scan=now(),error=None)
                 try:
@@ -212,6 +218,32 @@ class Store:
         return dict(assets=sum(by_source.values()),sources=self.health(),total_assets=sum(by_source.values()),by_source=by_source,by_kind=by_kind,promotions={s:sum(p['state']==s for p in ps) for s in ['draft','approved','rejected']},tasks=len(self.records('task')),runs=len(self.records('run')),last_scan=max((s['last_scan'] or '' for s in self.health()),default='') or None)
     def records(self,typ):
         with self.db() as db:return [json.loads(r[0]) for r in db.execute('SELECT body FROM records WHERE type=? ORDER BY rowid DESC',(typ,))]
+    def run_history(self):
+        with self.db() as db:
+            rows=db.execute("""SELECT records.body,run_history.starred,run_history.hidden
+                FROM records LEFT JOIN run_history ON records.id=run_history.run_id
+                WHERE records.type='run' ORDER BY records.rowid DESC""")
+            return [{**json.loads(r['body']),'starred':bool(r['starred']),'history_hidden':bool(r['hidden'])} for r in rows]
+    def star_run(self,rid,starred):
+        if not isinstance(starred,bool):raise Error('星标状态无效。')
+        self.record(rid,'run')
+        with self.db() as db:
+            db.execute("""INSERT INTO run_history(run_id,starred) VALUES(?,?)
+                ON CONFLICT(run_id) DO UPDATE SET starred=excluded.starred,
+                    hidden=CASE WHEN excluded.starred THEN 0 ELSE run_history.hidden END""",(rid,starred))
+        return dict(id=rid,starred=starred)
+    def clear_run_history(self):
+        with self.db() as db:
+            change=db.execute("""INSERT INTO run_history(run_id,hidden)
+                SELECT records.id,1 FROM records LEFT JOIN run_history ON records.id=run_history.run_id
+                WHERE records.type='run' AND COALESCE(json_extract(records.body,'$.state'),json_extract(records.body,'$.status')) IN ('completed','failed')
+                    AND COALESCE(run_history.starred,0)=0 AND COALESCE(run_history.hidden,0)=0
+                ON CONFLICT(run_id) DO UPDATE SET hidden=1 WHERE run_history.starred=0""")
+            return dict(hidden=change.rowcount)
+    def restore_run_history(self):
+        with self.db() as db:
+            change=db.execute('UPDATE run_history SET hidden=0 WHERE hidden=1')
+            return dict(restored=change.rowcount)
     def record(self,rid,typ):
         with self.db() as db:r=db.execute('SELECT body FROM records WHERE id=? AND type=?',(rid,typ)).fetchone()
         if not r:raise Error('Record not found',404)
@@ -280,6 +312,16 @@ class Store:
                     self.promotion_files(p)
             q=self.quality(d.get('quality',p['quality']));note=self.text_field(d,'review_note',False)
             if state=='approved' and (not all(q.values()) or not note):raise Error('Approval requires all quality fields and review_note')
+            if p.get('curation') and 'review_checks' in d:
+                checks = d['review_checks']
+                if not isinstance(checks, list) or any(not isinstance(check,str) for check in checks):
+                    raise Error('审核项格式无效。')
+                required = {'scope','definitions','reuse'}
+                if state == 'approved' and set(checks) != required:
+                    raise Error('请完成来源范围、业务口径和复用条件三项核对。')
+                if state == 'rejected' and not note:
+                    raise Error('请填写退回原因。')
+                p['review_checks'] = checks if state=='approved' else []
             p.update(state=state,quality=q,review_note=note,updated_at=now())
             return self.save('promotion',p)
     def promotion_files(self,p):
