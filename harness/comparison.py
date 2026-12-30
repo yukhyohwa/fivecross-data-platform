@@ -11,6 +11,7 @@ SOURCE_NAMES = {
     'local': r'本地|备份|備份|\blocal\b',
 }
 SCOPE_WORDS = re.compile(r'(?:所有|全部|全量|各个|各|全)\s*(?:线[上網]|线上|在营)?\s*(?:游戏|遊戲|项目|項目)')
+MARKET_SCOPE = re.compile(r'(?:所有|全部|全量|各个|各個|各)[^，,。；;\n]{0,20}(?:相关|相關|游戏|遊戲|项目|項目)')
 SEPARATORS = re.compile(r'[、，,；;\n]|以及|还有|與|和|及|跟|对比|比較|比较')
 EDITIONS = {'cbt':r'\bcbt\b|内测|內測|封测|封測', 'obt':r'\bobt\b|公测|公測|正式服'}
 
@@ -21,6 +22,11 @@ def sources(text):
 
 def editions(text):
     return [edition for edition, pattern in EDITIONS.items() if re.search(pattern, text, re.I)]
+
+
+def portfolio_scope(question, detected):
+    return bool(SCOPE_WORDS.search(question) or (
+        detected['version'] and not detected['game'] and MARKET_SCOPE.search(question)))
 
 
 def followup_targets(prior, detected, question):
@@ -68,7 +74,7 @@ def infer(retrieval, question, detected, request):
         return targets
     if request.get('game') and request.get('version'):
         return None
-    if SCOPE_WORDS.search(question):
+    if portfolio_scope(question,detected):
         engines = sources(question)
         route_source = engines[0] if len(engines) == 1 else None
         region = 'global' if re.search(r'海外|国际|global', question, re.I) else None
@@ -77,8 +83,7 @@ def infer(retrieval, question, detected, request):
             for route in mappings(retrieval.store.root)
             if (not route_source or route['source'] == route_source)
             and (not region or route['region'] == region)
-            and (not detected['version'] or route['version'] in detected['version']
-                 or '所有' in question or '全部' in question)
+            and (not detected['version'] or route['version'] in detected['version'])
         ]
     games, versions = detected['game'], detected['version']
     engines = sources(question)

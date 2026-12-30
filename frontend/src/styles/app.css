@@ -239,7 +239,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px #16836b26; }
 .composer textarea, .composer textarea:focus { display: block; min-height: 57px; padding: 3px 4px; outline: none; background: transparent; border: 0; border-radius: 0; }
 .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.composer-hint { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
+.composer-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; color: var(--muted); font-size: 11px; }
+.composer-hint { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.composer-model { min-width: 0; overflow-wrap: anywhere; }
 kbd { padding: 2px 4px; border: 1px solid var(--control-line); border-radius: 4px; background: var(--panel); color: var(--muted); font-family: inherit; font-size: 10px; white-space: nowrap; }
 .composer button { margin-left: auto; }
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
@@ -410,7 +412,10 @@ button.mini-project-button:hover { background: var(--soft); border-color: var(--
 .catalog-shortcuts .project-search { flex: 1 1 180px; max-width: 330px; }
 .catalog-section-heading { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 15px; }
 .catalog > .section-title .project-avatar { width: 40px; height: 40px; border-radius: 11px; }
-.board-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 14px; }
+.board-card-large { grid-column: 1 / -1; }
+.board-layout { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.board-layout select { width: auto; min-width: 58px; padding-block: 5px; }
 .board-card { display: grid; gap: 10px; align-content: start; }
 .board-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .board-head b { margin-right: auto; }

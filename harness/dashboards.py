@@ -46,7 +46,36 @@ class Dashboards:
         self.lock = threading.RLock()
 
     def list(self):
-        return dict(items=self.store.records('dashboard'))
+        items=sorted(self.store.records('dashboard'),key=lambda w:(w.get('created_at',''),w['id']),reverse=True)
+        items.sort(key=lambda w:(not w.get('pinned',False),w.get('layout_order',0)))
+        return dict(items=items)
+
+    def layout(self, wid, d):
+        with self.lock:
+            widget=self.get(wid)
+            size=d.get('size',widget.get('size','medium'))
+            pinned=d.get('pinned',widget.get('pinned',False))
+            move=d.get('move')
+            if size not in ('medium','large') or type(pinned) is not bool or move not in (None,'earlier','later'):
+                raise Error('无效的看板布局设置。')
+            items=self.list()['items']
+            group=[w for w in items if w['id']!=wid and bool(w.get('pinned'))==pinned]
+            old_pinned=bool(widget.get('pinned'))
+            if old_pinned!=pinned:
+                if move:
+                    raise Error('请分别提交移动和置顶操作。')
+                index=0
+            else:
+                ids=[w['id'] for w in items if bool(w.get('pinned'))==pinned]
+                index=ids.index(wid)
+                index=max(0,min(len(group),index+{'earlier':-1,'later':1,None:0}[move]))
+            group.insert(index,widget)
+            with self.store.db() as db:
+                db.executemany("UPDATE records SET body=json_set(body,'$.layout_order',?) WHERE type='dashboard' AND id=?",
+                               [(order,item['id']) for order,item in enumerate(group)])
+                db.execute("UPDATE records SET body=json_set(body,'$.size',?,'$.pinned',json(?)) WHERE type='dashboard' AND id=?",
+                           (size,'true' if pinned else 'false',wid))
+            return self.list()
 
     def _exec_run(self, run):
         qid = run.get('query_run_id') or run['id']

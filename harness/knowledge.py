@@ -465,6 +465,8 @@ def query_terms(question):
     words.difference_update({'数据','請問','请问','这个','那个','是否','的话','参考','显示','本周','的是'})
     if re.search(r'\bs\s*[-_ ]?(?:类|類|级|級|class|grade)',question,re.I):
         words.update(('s_class','s-grade','s级','s級','s类','s類'))
+    if re.search(r'[点點]券|道具消耗|资源消耗|資源消耗',question):
+        words.update(('stamps','consumption','spend','a_rst','resource_change','点券','點券','消耗','扣减'))
     return sorted(words)[:128]
 
 

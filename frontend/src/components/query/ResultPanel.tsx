@@ -67,6 +67,7 @@ export function RunResult({id,sourceRunId=id,initialData,analysis,analysisError}
     {item.route.game} / {item.route.version}{item.route.edition?` / ${item.route.edition.toUpperCase()}`:''} · {item.route.source}{item.route.project?` · 项目 ${item.route.project}`:''} · {item.report_status||item.message||(item.status==='completed'?'已取得':item.status)}
     {item.report_reason&&` · ${item.report_reason}`}{item.report_status&&item.message&&` · ${item.message}`}
     {item.status==='completed'&&item.query_run_id&&<> · <a href={`/api/runs/${item.query_run_id}/download`}>下载该目标 CSV</a></>}
+    {item.original_query_run_id&&<> · <a href={`/api/runs/${item.original_query_run_id}/download`}>下载修订前 CSV</a></>}
    </li>)}</ul>
   </details>}
   {run?.portfolio&&run.receipt?.metadata&&<details className="muted"><summary>范围与指标口径</summary>

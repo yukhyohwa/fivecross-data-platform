@@ -32,6 +32,9 @@ def assemble(store, evidence, route, check_text):
     elif profile=='kpi_expanded':
         layer_budgets={'database':4200,'sql':6500,'cases':3600,'methodology':800}
         layer_counts={'database':2,'sql':1,'cases':2,'methodology':1}
+    elif profile=='clarification_expanded':
+        layer_budgets={'database':4800,'sql':10000,'cases':5500,'methodology':800}
+        layer_counts={'database':3,'sql':3,'cases':3,'methodology':1}
     references=[]; omitted=[]; budget=sum(layer_budgets.values())
     total_budget=budget
     mapping=resolve(store.root,route) or {}

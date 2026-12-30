@@ -223,7 +223,13 @@ class Store:
             rows=db.execute("""SELECT records.body,run_history.starred,run_history.hidden
                 FROM records LEFT JOIN run_history ON records.id=run_history.run_id
                 WHERE records.type='run' ORDER BY records.rowid DESC""")
-            return [{**json.loads(r['body']),'starred':bool(r['starred']),'history_hidden':bool(r['hidden'])} for r in rows]
+            items = []
+            for row in rows:
+                run = json.loads(row['body'])
+                run.pop('external_context', None)
+                run.update(starred=bool(row['starred']), history_hidden=bool(row['hidden']))
+                items.append(run)
+            return items
     def star_run(self,rid,starred):
         if not isinstance(starred,bool):raise Error('星标状态无效。')
         self.record(rid,'run')

@@ -68,7 +68,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/method-cases':out=dict(items=s.records('method_case'))
             elif path.startswith('/api/runs/'):
                 parts=path.strip('/').split('/');q=self.server.queries
-                if len(parts)==3:out=q.get(parts[2])
+                if len(parts)==3:
+                    out=q.get(parts[2])
+                    if parse_qs(url.query).get('include') != ['external_context']:
+                        out.pop('external_context', None)
                 elif len(parts)==4 and parts[3]=='result':out=q.preview(parts[2])
                 elif len(parts)==4 and parts[3]=='extract':
                     from .curation import draft
@@ -149,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='adjust':out=self.server.dashboards.adjust(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='suggest-sql':out=self.server.dashboards.suggest_sql(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='update':out=self.server.dashboards.update(parts[2],d)
+            elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='layout':out=self.server.dashboards.layout(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='delete':out=self.server.dashboards.delete(parts[2])
             elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='stop':out=self.server.queries.stop(parts[2])
@@ -174,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
                 if out.get('curation') and out['state']=='approved':self.server.knowledge_sync.mark_reviewed()
             elif len(parts)==4 and parts[:2]==['api','promotions'] and parts[3]=='export':out=s.export(parts[2])
             else:raise Error('Route not found',404)
+            if isinstance(out, dict) and 'external_context' in out:
+                out = {key: value for key, value in out.items() if key != 'external_context'}
             self.send_json(out,status)
         except Error as e:
             if not body_consumed and not self.headers.get('Transfer-Encoding'):

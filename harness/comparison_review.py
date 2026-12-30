@@ -10,12 +10,30 @@ from .conversation import calendar_context
 from .core import Error
 from .query import COMPARISON_ALIASES
 
-DATE_COLUMNS = ('stat_date', 'event_date', 'day', 'date')
+DATE_COLUMNS = ('stat_date', 'event_date', 'day', 'date', 'dt', 'part_date')
 DAILY_ALIASES = dict.fromkeys(DATE_COLUMNS,'stat_date')
 COUNT_COLUMNS = ('days_with_data', 'days_observed', 'observed_days')
 CURRENCIES = ('USD', 'CNY', 'JPY', 'KRW', 'TWD', 'EUR', 'HKD', 'SGD')
 SUMMARY_COLUMNS = ('start_date','end_date','observed_from','observed_through','observed_days')
 REVENUE_FIELD = re.compile(r'(?:total_)?revenue(?:_([a-z]{3}))?(?:_total)?$|([a-z]{3})_revenue$')
+
+
+def resource_event_conflict(sql):
+    """Catch generated resource SQL that treats an unnested field as an event."""
+    import sqlglot
+    from sqlglot import exp
+
+    tree=sqlglot.parse_one(sql,read='trino')
+    fields={column.name.lower() for array in tree.find_all(exp.Unnest) for column in array.find_all(exp.Column)}
+    event_columns={'$part_event','#event_name','event_name'}
+    for predicate in tree.find_all(exp.EQ,exp.In):
+        candidates=predicate.expressions if isinstance(predicate,exp.In) else [predicate.expression]
+        if not isinstance(predicate.this,exp.Column) or predicate.this.name.lower() not in event_columns:
+            continue
+        for value in candidates:
+            if isinstance(value,exp.Literal) and value.is_string and value.this.lower() in fields:
+                return f'{value.this} 是 UNNEST 读取的数组字段。请去掉把它当成事件名的条件；只有来源明确记录的事件才能用于过滤。'
+    return None
 
 
 def _day(value):
@@ -67,12 +85,24 @@ def comparison_contract(run):
     daily=re.search(r'每日|每天|逐日|分日|按[天日]|\bby\s+day\b',question,re.I)
     finer=re.search(r'按(?:渠道|区服|服务器|活动|角色|卡池|平台|国家)|分组|明细|逐笔|分时|每小时',question)
     if daily and not finer:
-        recent=re.search(r'(?:过去|最近|近)\s*(\d{1,3})\s*天',question)
-        if not window and recent and run.get('created_at') and 1<=int(recent[1])<=366:
+        recent=re.search(r'(?:过去|最近|近)\s*(\d{1,3})\s*(天|周|週)',question)
+        days = (int(recent[1]) * (1 if recent[2]=='天' else 7) if recent else
+                7 if re.search(r'(?:过去|最近|近)\s*一\s*[周週]',question) else 0)
+        if not window and run.get('created_at') and 1<=days<=366:
             today=datetime.fromisoformat(run['created_at']).astimezone(timezone(timedelta(hours=8))).date()
-            window=today-timedelta(days=int(recent[1])),today-timedelta(days=1)
+            window=today-timedelta(days=days),today-timedelta(days=1)
         if window:
-            return dict(grain='daily',start=window[0].isoformat(),end=window[1].isoformat())
+            contract=dict(grain='daily',start=window[0].isoformat(),end=window[1].isoformat())
+            if re.search(r'人均',question) and re.search(r'[点點]券',question) and re.search(r'消耗|扣减|扣減',question):
+                paid=bool(re.search(r'付[费費]\s*[点點]券',question))
+                free=bool(re.search(r'免[费費]\s*[点點]券',question))
+                contract['resource_scope']=('paid' if paid else 'free') if paid!=free else 'paid_and_free'
+                contract['denominator']='spenders' if re.search(r'消耗用户|消耗用戶|消耗人数|消耗人數|消耗者',question) else 'dau'
+                explicit_exclusion=re.search(r'(?:排除|过滤|過濾|剔除|去除)[^。；，\n]{0,12}(?:黑名[单單]|水[军軍]|内部|內部|测试|測試)', question)
+                keep_population=re.search(r'(?:不|无需|無需)(?:要|用|需要)?(?:排除|过滤|過濾|剔除)',question)
+                contract['population']='verified_exclusions' if explicit_exclusion and not keep_population else 'unfiltered'
+                contract['metric_column']='avg_points_consumed'
+            return contract
     metrics=[metric for metric, pattern in (
         ('revenue',r'收入|营收|營收|\brevenue\b'),
         ('avg_dau',r'日均\s*(?:dau|日活|活跃|活躍)|\bavg[_\s]+(?:daily[_\s]+)?dau\b'),
@@ -230,6 +260,9 @@ def assess_comparison(queries,run,contract):
                 label,reason='粒度不符','按日明细必须每天一行，且日期可识别。'
             elif target['observed_days']!=expected or (target['first_day'],target['last_day'])!=(start,end):
                 label,reason='覆盖不足',f'实际日期未完整覆盖 {start} 至 {end}。'
+            elif contract.get('metric_column') and {DAILY_ALIASES.get(c.lower(),c) for c in target['columns']}!={
+                    'stat_date',contract['metric_column']}:
+                label,reason='字段不符','结果没有严格遵守本轮统一的日期与指标列。'
             else:
                 label,reason='可比较',''
         else:

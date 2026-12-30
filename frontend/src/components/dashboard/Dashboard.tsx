@@ -6,24 +6,37 @@ import ComparisonReview from '../query/ComparisonReview';
 import Chart, {visibleColumns, type BoardViz} from './Chart';
 import SqlAdjustment from './SqlAdjustment';
 
-export type Widget = {id: string; title: string; question: string; sql?: string; portfolio?: boolean; comparison?: boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
+export type Widget = {id: string; title: string; question: string; sql?: string; portfolio?: boolean; comparison?: boolean; size?:'medium'|'large'; pinned?:boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
+type LayoutChange={size?:Widget['size']; pinned?:boolean; move?:'earlier'|'later'};
 const VIZ_LABEL: Record<string, string> = {line: '折线', bar: '柱状', pie: '饼图', table: '表格'};
 
 export default function Dashboard() {
   const [items, setItems] = useState<Widget[]>([]);
   const [error, setError] = useState('');
+  const [layoutBusy,setLayoutBusy]=useState(false);
   const load = useCallback(() => api.get('dashboards').then(d => setItems(d.items || [])).catch(e => setError(e.message)), []);
   useEffect(() => {load()}, [load]);
   const refreshAll = async () => {for (const w of items) {try {await api.post(`dashboards/${w.id}/refresh`, {})} catch { /* card shows its own error */ }} load();};
+  const updateLayout=async(id:string,change:LayoutChange)=>{
+    setLayoutBusy(true);setError('');
+    try{const response=await api.post(`dashboards/${id}/layout`,change);setItems(response.items||[])}
+    catch(error){setError(error instanceof Error?error.message:'看板布局保存失败')}
+    finally{setLayoutBusy(false)}
+  };
   return <section className="workspace-page dashboard-page">
     <div className="section-title"><h1>订阅看板</h1><span>{items.length} 份报表</span><button onClick={refreshAll} disabled={!items.length}><Icon name="sync" size={15}/>全部刷新</button></div>
     {error && <p role="alert">{error}</p>}
     {!items.length && <p className="empty-state">查询完成后，点击结果中的「保存到订阅看板」。</p>}
-    <div className="board-grid">{items.map(w => <WidgetCard key={w.id} w={w} onChanged={load}/>)}</div>
+    <div className="board-grid">{items.map((w,index) => <WidgetCard key={w.id} w={w} onChanged={load}
+      layoutBusy={layoutBusy} onLayout={change=>void updateLayout(w.id,change)}
+      canMoveEarlier={index>0&&!!items[index-1].pinned===!!w.pinned}
+      canMoveLater={index+1<items.length&&!!items[index+1].pinned===!!w.pinned}/>)}</div>
   </section>;
 }
 
-function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
+function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater}:{
+  w:Widget;onChanged:()=>void;onLayout:(change:LayoutChange)=>void;layoutBusy:boolean;canMoveEarlier:boolean;canMoveLater:boolean
+}) {
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -132,15 +145,25 @@ function WidgetCard({w, onChanged}: {w: Widget; onChanged: () => void}) {
   };
   const remove = async () => {if (!confirm(`移除报表「${w.title}」？`)) return; await api.post(`dashboards/${w.id}/delete`, {}); onChanged();};
   const toggleMetric = (c: string) => changeViz({y:draftViz.y.includes(c)?draftViz.y.filter(x=>x!==c):[...draftViz.y,c]});
-  return <article className="panel board-card">
+  return <article className={`panel board-card${w.size==='large'?' board-card-large':''}`}>
     <div className="board-head">
       <b>{w.title}</b>
       <span className="badge">{VIZ_LABEL[viz.type] || viz.type}</span>
+      {w.pinned&&<span className="badge">已置顶</span>}
       <span className="board-actions">
         <button onClick={refresh} disabled={busy||adjusting||refreshing} aria-label={`刷新 ${w.title}`}><Icon name="sync" size={14}/>{refreshing ? '刷新中' : '刷新'}</button>
         <button onClick={toggleSettings} disabled={!result||busy||adjusting||refreshing} aria-label={`设置 ${w.title}`} aria-expanded={open}>设置</button>
         <button onClick={remove} aria-label={`删除 ${w.title}`}>删除</button>
       </span>
+    </div>
+    <div className="board-layout" aria-label={`${w.title}的布局`}>
+      <select aria-label={`${w.title}的看板大小`} value={w.size||'medium'} disabled={layoutBusy}
+        onChange={event=>onLayout({size:event.target.value==='large'?'large':'medium'})}>
+        <option value="medium">中</option><option value="large">大</option>
+      </select>
+      <button className="quiet-button" disabled={layoutBusy||!canMoveEarlier} onClick={()=>onLayout({move:'earlier'})}>前移</button>
+      <button className="quiet-button" disabled={layoutBusy||!canMoveLater} onClick={()=>onLayout({move:'later'})}>后移</button>
+      <button className="quiet-button" disabled={layoutBusy} onClick={()=>onLayout({pinned:!w.pinned})}>{w.pinned?'取消置顶':'置顶'}</button>
     </div>
     <p className="board-meta">
       {w.refresh.mode === 'daily' ? `每天 ${w.refresh.time} 自动刷新` : '手动刷新'}

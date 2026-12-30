@@ -27,6 +27,14 @@ function ActiveConversation({session}:{session:NonNullable<ReturnType<typeof use
  const isNew=!session.messages.length;
  const locked=session.busy||!!session.pendingRunId||session.awaitingReceipt;
  const progress=session.progress;
+ const [model,setModel]=useState<string|null>(null);
+ useEffect(()=>{
+  let active=true;
+  api.settings()
+   .then(settings=>{if(active)setModel(settings.model?.trim()||'未配置')})
+   .catch(()=>{if(active)setModel('暂不可用')});
+  return ()=>{active=false};
+ },[]);
  const [stopping,setStopping]=useState(false);
  const [stopError,setStopError]=useState('');
  async function stop(){
@@ -96,7 +104,10 @@ function ActiveConversation({session}:{session:NonNullable<ReturnType<typeof use
     onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}
     placeholder="例如：韩国蜡笔小新上个月的收入是多少？"/>
    <div className="composer-actions">
-    <span className="composer-hint"><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd> 发送</span>
+    <div className="composer-meta">
+     <span className="composer-hint"><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd> 发送</span>
+     <span className="composer-model">{model===null?'正在读取模型…':`当前模型 ${model}`}</span>
+    </div>
     <button id="chat-send" className="primary" onClick={send} disabled={locked}>
      {session.busy?'处理中…':'发送问题'}<Icon name="arrowUp" size={16}/>
     </button>

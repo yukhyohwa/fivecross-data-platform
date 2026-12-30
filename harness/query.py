@@ -102,7 +102,8 @@ def validate_sql(sql, source, *, repair_local_dates=False):
             if name in {'AND','OR','NOT','IN','LIKE','IS','BETWEEN','CASE','WHEN','ELSE'}:continue
             if name not in FUNCTIONS and not (source == 'thinkingdata'
                                                and name in {'JSON_EXTRACT_SCALAR', 'REGEXP_EXTRACT', 'TRY', 'ANY_VALUE', 'ARBITRARY', 'IS_FINITE',
-                                                            'REDUCE', 'FILTER', 'ANY_MATCH', 'ARRAY_ANY', 'UNNEST', 'ARRAY'}):
+                                                            'REDUCE', 'FILTER', 'ANY_MATCH', 'ARRAY_ANY', 'UNNEST', 'ARRAY', 'TYPEOF', 'TYPE_OF',
+                                                            'JSON_PARSE', 'PARSE_JSON', 'ELEMENT_AT', 'REGEXP_LIKE'}):
                 raise Error('Function is not in the read-only allowlist: '+name)
     ctes={x.alias_or_name.lower() for x in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
@@ -159,6 +160,8 @@ class Queries:
             cloud_pending=False
             if run.get('query_run_id'):
                 cloud_pending=bool(self.stop(run['query_run_id']).get('remote_may_be_running'))
+            if run.get('schema_probe_run_id'):
+                cloud_pending |= bool(self.stop(run['schema_probe_run_id']).get('remote_may_be_running'))
             for item in run.get('comparison_results',[]):
                 if item.get('status') not in ('queued','running') or not item.get('run_id'):
                     continue
@@ -213,6 +216,34 @@ class Queries:
         _,path=self.asset(aid)
         if path.suffix.lower()!='.xlsx':raise Error('只能为 Excel 工作簿读取工作表。')
         return excel_sheets(path)
+    def external_context(self, value):
+        if not isinstance(value, dict) or value.keys() - {'task_id', 'question', 'scope', 'references'}:
+            raise Error('Invalid external_context')
+        task_id = self.store.text_field(value, 'task_id')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', task_id):
+            raise Error('Invalid external_context task_id')
+        context = dict(task_id=task_id, question=self.store.text_field(value, 'question'))
+        if 'scope' in value:
+            context['scope'] = self.store.text_field(value, 'scope', False)
+        references = value.get('references', [])
+        if not isinstance(references, list) or len(references) > 30:
+            raise Error('Invalid external_context references')
+        context['references'] = []
+        for reference in references:
+            if not isinstance(reference, dict) or reference.keys() - {'path', 'sha256'}:
+                raise Error('Invalid external_context reference')
+            path = self.store.text_field(reference, 'path')
+            if len(path) > 1024:
+                raise Error('Invalid external_context reference path')
+            entry = dict(path=path)
+            if 'sha256' in reference:
+                checksum = self.store.text_field(reference, 'sha256')
+                if not re.fullmatch(r'[A-Fa-f0-9]{64}', checksum):
+                    raise Error('Invalid external_context reference sha256')
+                entry['sha256'] = checksum.lower()
+            context['references'].append(entry)
+        return context
+
     def submit(self,d):
         source=d.get('source');sql=validate_sql(d.get('sql'),source)
         trial=None
@@ -249,6 +280,8 @@ class Queries:
         r.update(provider_route=mapping,auto=bool(d.get('auto')),ai=ai_metadata)
         if trial:
             r['knowledge_trial']=trial
+        if 'external_context' in d:
+            r['external_context'] = self.external_context(d['external_context'])
         return self._enqueue(r)
     def _enqueue(self,r):
         with self.lock:
