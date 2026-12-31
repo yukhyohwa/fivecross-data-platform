@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {api, type AnyRecord} from '../../services/api';
 import {useStore, type CurationKind as Kind} from '../../stores/useStore';
-import {openRecordedRun} from '../../stores/askSessions';
+import {forgetClearedRuns, openRecordedRun} from '../../stores/askSessions';
 import {projectNameOf} from '../../services/projectNames';
 import Icon from '../layout/Icon';
 import {openSqlTrial} from '../../services/sqlTrial';
@@ -24,7 +24,7 @@ export function TaskWorkspace(){
   const [promotions,setPromotions]=useState<AnyRecord[]>([]);
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState('');
-  const [historyView,setHistoryView]=useState<'recent'|'starred'|'hidden'>('recent');
+  const [historyView,setHistoryView]=useState<'recent'|'starred'>('recent');
   const [confirmClear,setConfirmClear]=useState(false);
   const [mutating,setMutating]=useState(false);
   const [message,setMessage]=useState('');
@@ -41,10 +41,8 @@ export function TaskWorkspace(){
       byRun.set(id,[...(byRun.get(id)||[]),candidate]);
     }
   }
-  const hidden=items.filter(run=>run.history_hidden);
   const starred=items.filter(run=>run.starred);
-  const selectedHistory=historyView==='hidden'?hidden:historyView==='starred'?starred:items.filter(run=>!run.history_hidden);
-  const canClear=items.some(run=>!run.history_hidden&&!run.starred&&['completed','failed'].includes(run.state||run.status));
+  const selectedHistory=historyView==='starred'?starred:items;
   const visible=selectedHistory.filter(run=>(!status||status===(run.status||run.state))&&
     [run.title,run.question,run.id,scopeOf(run.route||run)].filter(Boolean).join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   const changeHistory=async(path:string,data:AnyRecord,success:(response:AnyRecord)=>string)=>{
@@ -58,7 +56,15 @@ export function TaskWorkspace(){
   };
   const clearHistory=async()=>{
     setEditing(null);
-    await changeHistory('runs/history/clear',{},result=>`已从列表隐藏 ${result.hidden} 条查询记录。`);
+    await changeHistory('runs/history/purge',{permanent:true},result=>{
+      forgetClearedRuns(result.deleted_ids,result.evidence_ids);
+      return [
+        `已永久删除 ${result.deleted} 条查询记录。`,
+        result.retained_starred>0&&`保留 ${result.retained_starred} 条星标记录。`,
+        result.evidence_ids.length>0&&`另有 ${result.evidence_ids.length} 条已移出历史，其结果或证据仍供关联功能使用。`,
+        result.failed>0&&`${result.failed} 条记录文件删除失败，可以重试。`,
+      ].filter(Boolean).join('');
+    });
   };
   return <section className="workspace-page">
     <div className="section-title"><h1>查询记录</h1><span>{visible.length} / {selectedHistory.length} 条运行记录</span></div>
@@ -69,17 +75,14 @@ export function TaskWorkspace(){
       </select>
       <select aria-label="记录范围" value={historyView} onChange={e=>{setHistoryView(e.target.value as typeof historyView);setEditing(null);setConfirmClear(false)}}>
         <option value="recent">查询记录</option><option value="starred">已收藏 · {starred.length}</option>
-        <option value="hidden">已隐藏 · {hidden.length}</option>
       </select>
       <button onClick={load}>刷新进度</button>
-      {historyView==='hidden'
-        ? <button disabled={mutating||!hidden.length}
-          onClick={()=>void changeHistory('runs/history/restore',{},result=>`已恢复 ${result.restored} 条查询记录。`)}>恢复全部</button>
-        : <button disabled={mutating||!canClear} onClick={()=>setConfirmClear(value=>!value)} aria-expanded={confirmClear}>清空未收藏记录</button>}
+      <button disabled={mutating} onClick={()=>setConfirmClear(value=>!value)} aria-expanded={confirmClear}>清空未收藏记录</button>
     </div>
     {confirmClear&&<section className="panel history-clear" aria-label="确认清空记录">
-      <p>将已结束且未收藏的记录从列表隐藏。可以在「已隐藏」中恢复。</p>
-      <div className="toolbar"><button disabled={mutating} className="primary" onClick={()=>void clearHistory()}>确认清空</button>
+      <p>查询记录仅保留星标和正在执行的查询。待补充的查询也会清空，聊天文字仍可查看。</p>
+      <p>收藏、看板和知识沉淀仍可访问各自引用的结果或证据。其余本地 SQL、结果和回执将永久删除。当前筛选不影响清空范围。</p>
+      <div className="toolbar"><button disabled={mutating} className="primary" onClick={()=>void clearHistory()}>永久删除</button>
         <button onClick={()=>setConfirmClear(false)} disabled={mutating}>取消</button></div>
     </section>}
     {error&&<p role="alert">{error}</p>}
@@ -113,7 +116,7 @@ export function TaskWorkspace(){
           close={()=>setEditing(null)}/>}
       </article>;
     })}
-    {!visible.length&&<p className="empty-state">{search||status?'没有匹配的查询记录。':historyView==='starred'?'尚未收藏查询。':historyView==='hidden'?'没有已隐藏的查询记录。':'尚无查询记录。'}</p>}
+    {!visible.length&&<p className="empty-state">{search||status?'没有匹配的查询记录。':historyView==='starred'?'尚未收藏查询。':'尚无查询记录。'}</p>}
   </section>;
 }
 

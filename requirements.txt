@@ -1,0 +1,9 @@
+duckdb==2.0.1
+sqlglot==30.35.0
+pyodps==0.13.3
+psycopg2-binary==2.9.13
+python-dotenv==1.2.4
+pyarrow==26.0.1
+openpyxl==3.1.5
+defusedxml==0.7.1
+PyYAML==6.0.3

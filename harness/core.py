@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
 import threading
@@ -220,45 +221,100 @@ class Store:
         with self.db() as db:return [json.loads(r[0]) for r in db.execute('SELECT body FROM records WHERE type=? ORDER BY rowid DESC',(typ,))]
     def run_history(self):
         with self.db() as db:
-            rows=db.execute("""SELECT records.body,run_history.starred,run_history.hidden
+            rows=db.execute("""SELECT records.body,run_history.starred
                 FROM records LEFT JOIN run_history ON records.id=run_history.run_id
                 WHERE records.type='run' ORDER BY records.rowid DESC""")
             items = []
             for row in rows:
                 run = json.loads(row['body'])
                 run.pop('external_context', None)
-                run.update(starred=bool(row['starred']), history_hidden=bool(row['hidden']))
+                run.update(starred=bool(row['starred']))
                 items.append(run)
             return items
     def star_run(self,rid,starred):
         if not isinstance(starred,bool):raise Error('星标状态无效。')
-        self.record(rid,'run')
-        with self.db() as db:
+        with self.lock, self.db() as db:
+            if not db.execute("SELECT 1 FROM records WHERE id=? AND type='run'", (rid,)).fetchone():
+                raise Error('Record not found',404)
             db.execute("""INSERT INTO run_history(run_id,starred) VALUES(?,?)
                 ON CONFLICT(run_id) DO UPDATE SET starred=excluded.starred,
                     hidden=CASE WHEN excluded.starred THEN 0 ELSE run_history.hidden END""",(rid,starred))
         return dict(id=rid,starred=starred)
-    def clear_run_history(self):
-        with self.db() as db:
-            change=db.execute("""INSERT INTO run_history(run_id,hidden)
-                SELECT records.id,1 FROM records LEFT JOIN run_history ON records.id=run_history.run_id
-                WHERE records.type='run' AND COALESCE(json_extract(records.body,'$.state'),json_extract(records.body,'$.status')) IN ('completed','failed')
-                    AND COALESCE(run_history.starred,0)=0 AND COALESCE(run_history.hidden,0)=0
-                ON CONFLICT(run_id) DO UPDATE SET hidden=1 WHERE run_history.starred=0""")
-            return dict(hidden=change.rowcount)
-    def restore_run_history(self):
-        with self.db() as db:
-            change=db.execute('UPDATE run_history SET hidden=0 WHERE hidden=1')
-            return dict(restored=change.rowcount)
+    def clear_run_history(self, active=()):
+        with self.lock, self.db() as db:
+            db.execute('PRAGMA secure_delete=ON')
+            db.execute('BEGIN IMMEDIATE')
+            rows = db.execute("SELECT id,type,body FROM records WHERE type IN ('run','run_evidence')").fetchall()
+            runs = {row['id']: json.loads(row['body']) for row in rows}
+            history = {row['id'] for row in rows if row['type'] == 'run'}
+            starred = {row['run_id'] for row in db.execute(
+                'SELECT run_id FROM run_history WHERE starred=1')}
+            in_progress = set(active) | {rid for rid, run in runs.items()
+                                        if (run.get('state') or run.get('status')) in ('queued', 'running')}
+            keep_history = history & (starred | in_progress)
+            needed = set(keep_history)
+            for row in db.execute("SELECT type,body FROM records WHERE type IN ('dashboard','promotion','method_case')"):
+                item = json.loads(row['body'])
+                if row['type'] == 'dashboard':
+                    needed.update(rid for rid in (item.get('last_run_id'),
+                                  (item.get('adjustment') or {}).get('run_id')) if rid in runs)
+                else:
+                    needed.update(item[key] for key in ('run_id', 'executed_run_id') if item.get(key) in runs)
+
+            # Keep source results used by a retained object, without keeping their history entries.
+            pending = list(needed)
+            while pending:
+                run = runs[pending.pop()]
+                related = [run.get('query_run_id')]
+                active_run = run['id'] in in_progress
+                if active_run:
+                    related.extend(run.get(key) for key in ('parent_run_id', 'schema_probe_run_id', 'resource_probe_run_id'))
+                for child in run.get('comparison_results', []):
+                    related.extend(child.get(key) for key in ('query_run_id', 'original_query_run_id'))
+                    if active_run:
+                        related.append(child.get('run_id'))
+                for rid in related:
+                    if rid in runs and rid not in needed:
+                        needed.add(rid)
+                        pending.append(rid)
+
+            evidence = sorted((needed & history) - keep_history)
+            db.executemany("UPDATE records SET type='run_evidence' WHERE id=?", [(rid,) for rid in evidence])
+            db.executemany('DELETE FROM run_history WHERE run_id=?', [(rid,) for rid in evidence])
+
+            deleted, failures = [], 0
+            for rid in sorted(runs.keys() - needed):
+                rel = f'workspace/adhoc/runs/{rid}'
+                if not re.fullmatch(r'[0-9a-f]{32}', rid) or runs[rid].get('path') != rel:
+                    failures += 1
+                    continue
+                try:
+                    directory = self.local(rel)
+                    if directory.exists():
+                        shutil.rmtree(directory)
+                except (Error, OSError):
+                    failures += 1
+                    continue
+                db.execute("DELETE FROM records WHERE type IN ('run','run_evidence') AND id=?", (rid,))
+                db.execute('DELETE FROM run_history WHERE run_id=?', (rid,))
+                deleted.append(rid)
+            return dict(deleted=len(deleted), deleted_ids=deleted, evidence_ids=evidence,
+                        retained_starred=len(keep_history & starred), failed=failures)
     def record(self,rid,typ):
-        with self.db() as db:r=db.execute('SELECT body FROM records WHERE id=? AND type=?',(rid,typ)).fetchone()
+        with self.db() as db:
+            r=db.execute("SELECT body FROM records WHERE id=? AND (type=? OR (?='run' AND type='run_evidence'))",
+                         (rid,typ,typ)).fetchone()
         if not r:raise Error('Record not found',404)
         return json.loads(r[0])
     def save(self,typ,obj):
         if typ=='promotion':
             obj['status']=obj['state']
             obj['metadata']={{'table':'tables','date':'date_scope','verification_evidence':'verification'}.get(k,k):v for k,v in obj['quality'].items()}
-        with self.db() as db:db.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',(obj['id'],typ,json.dumps(obj,ensure_ascii=False)))
+        with self.db() as db:
+            db.execute("""INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                body=excluded.body,
+                type=CASE WHEN records.type='run_evidence' AND excluded.type='run' THEN records.type ELSE excluded.type END
+                """,(obj['id'],typ,json.dumps(obj,ensure_ascii=False)))
         return obj
     def text_field(self,d,key,required=True):
         value=d.get(key,'')

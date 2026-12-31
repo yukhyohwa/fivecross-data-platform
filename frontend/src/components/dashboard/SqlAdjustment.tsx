@@ -26,11 +26,11 @@ export default function SqlAdjustment({saved, initial, busy, onSuggest, onSubmit
   }
 
   return <form className="board-settings" onSubmit={e=>{e.preventDefault();onSubmit(sql.trim())}}>
-    <label>调整提示词<textarea rows={2} value={instruction} maxLength={2000} disabled={locked}
+    <label>调整提示词<textarea rows={2} value={instruction} maxLength={2000} disabled={locked} autoFocus
       placeholder="例如：改查 2027 年 1 月，按平台分组" onChange={e=>setInstruction(e.target.value)}/></label>
     <div className="toolbar">
       <button type="button" onClick={()=>void suggest()} disabled={locked||!instruction.trim()||!sql.trim()}>
-        <Icon name="spark" size={15}/>{suggesting?'AI 正在调整…':'AI 调整 SQL'}
+        <Icon name="spark" size={15}/>{suggesting?'AI 正在调整…':'生成修改'}
       </button>
       {notice&&<small role="status">{notice}</small>}
     </div>

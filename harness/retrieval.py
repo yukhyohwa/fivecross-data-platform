@@ -118,7 +118,7 @@ class Retrieval:
         explicit_version=str(d.get('version','')).strip().lower()
         if explicit_version: versions=[REGION_VERSIONS.get(explicit_version,explicit_version)]
         categories=candidates('category',detected['category'])
-        activity_metric = any(mentions(q,t) for t in ('gacha','卡池','抽卡','参与率','參與率'))
+        activity_metric = any(mentions(q,t) for t in ('gacha','卡池','抽卡','参与率','參與率','限时刊物','限時刊物'))
         category = d.get('category') or ('event' if activity_metric else next(
             (item for item in ('payment','kpi','event','schema') if item in categories),'other'))
         named_sources = sources(q)

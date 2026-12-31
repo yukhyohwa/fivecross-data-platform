@@ -11,7 +11,7 @@ export default function RunHistorySidebar({sessionOnly=false}:{sessionOnly?:bool
  useEffect(()=>{
   if(!sessionOnly)void api.runs().then(d=>useStore.getState().set({runs:d.items||[]})).catch(()=>{});
  },[sessionOnly]);
- const runs=runList.filter(run=>sessionOnly?runIds.includes(run.id):!run.route&&!run.history_hidden).slice(0,30);
+ const runs=runList.filter(run=>sessionOnly?runIds.includes(run.id):!run.route).slice(0,30);
  return <section className="runs-sidebar">
   <div className="section-title"><h2><Icon name="tasks"/>{sessionOnly?'本会话运行':'运行记录'}</h2>{runs.length>0&&<span>{runs.length} 条</span>}</div>
   <div id="run-list">{runs.map(run=><button className="run-item" data-run-id={run.id} key={run.id}

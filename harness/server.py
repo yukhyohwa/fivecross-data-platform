@@ -147,7 +147,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parts==['api','ai','context']:out=self.server.ai.context(d)
             elif parts==['api','ai','generate']:out=self.server.ai.generate(d)
             elif parts in (['api','ai','ask'],['api','ai','auto-query']):out=self.server.ai.auto_query(d);status=202
-            elif parts==['api','dashboards']:out=self.server.dashboards.create(d);status=201
+            elif parts==['api','dashboards']:
+                with self.server.dashboards.lock:
+                    out=self.server.dashboards.create(d);status=201
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='refresh':out=self.server.dashboards.refresh(parts[2])
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='adjust':out=self.server.dashboards.adjust(parts[2],d)
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='suggest-sql':out=self.server.dashboards.suggest_sql(parts[2],d)
@@ -156,8 +158,11 @@ class Handler(BaseHTTPRequestHandler):
             elif len(parts)==4 and parts[:2]==['api','dashboards'] and parts[3]=='delete':out=self.server.dashboards.delete(parts[2])
             elif parts==['api','runs']:out=self.server.queries.submit(d);status=202
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='stop':out=self.server.queries.stop(parts[2])
-            elif parts==['api','runs','history','clear']:out=s.clear_run_history()
-            elif parts==['api','runs','history','restore']:out=s.restore_run_history()
+            elif parts==['api','runs','history','purge']:
+                if d.get('permanent') is not True:
+                    raise Error('请确认永久删除查询记录。',409)
+                with self.server.dashboards.lock, self.server.queries.lock:
+                    out=s.clear_run_history(self.server.queries.active)
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='star':out=s.star_run(parts[2],d.get('starred'))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='analyze':out=self.server.ai.analyze(parts[2],d.get('question',''))
             elif len(parts)==4 and parts[:2]==['api','runs'] and parts[3]=='review':out=self.server.ai.review_comparison(parts[2],d.get('use_model') is True)

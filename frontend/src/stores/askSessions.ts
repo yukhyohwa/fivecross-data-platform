@@ -97,6 +97,7 @@ async function watchRun(id:string,runId:string){
   patch(id,{busy:true});
   try{
     const run=await waitForRun(runId,reconnecting=>patch(id,{reconnecting}),progress=>patch(id,{progress}));
+    if(find(id)?.pendingRunId!==runId)return;
     if(!run||isPending(run)){
       patch(id,{state:'paused'});
       return;
@@ -109,6 +110,7 @@ async function watchRun(id:string,runId:string){
     else if(!find(id)?.messages.some(m=>m.data?.sourceRunId===run.id))append(id,resultMessage(run));
     void api.runs().then(history=>useStore.getState().set({runs:history.items||[]})).catch(()=>{});
   }catch(e:any){
+    if(find(id)?.pendingRunId!==runId)return;
     patch(id,{state:'paused'});
     append(id,{kind:'error',text:e.message});
   }finally{
@@ -118,6 +120,31 @@ async function watchRun(id:string,runId:string){
 }
 
 export const resumeAsk=(session:Session)=>session.pendingRunId?watchRun(session.id,session.pendingRunId):undefined;
+
+export function forgetClearedRuns(ids:string[],evidenceIds:string[]){
+  const deleted=new Set(ids);
+  const removed=new Set([...ids,...evidenceIds]);
+  const wasDeleted=(id?:string|null)=>!!id&&deleted.has(id);
+  const wasRemoved=(id?:string|null)=>!!id&&removed.has(id);
+  useAskSessions.setState(state=>({sessions:state.sessions.map(session=>({
+    ...session,
+    runIds:session.runIds.filter(id=>!removed.has(id)),
+    ...(wasRemoved(session.lastRunId)?{lastRunId:null,context:{},evidence:[]}:{}),
+    ...(wasRemoved(session.focusRunId)?{focusRunId:undefined}:{}),
+    ...(wasRemoved(session.pendingRunId)?{pendingRunId:null,state:'',busy:false,reconnecting:false,progress:undefined}:{}),
+    messages:session.messages.map(message=>{
+      if(!wasDeleted(message.data?.runId)&&!wasRemoved(message.data?.sourceRunId))return message;
+      return message.kind==='result'
+        ?{id:message.id,kind:'assistant',text:'此查询已从历史清空。'}
+        :{id:message.id,kind:message.kind,text:message.text};
+    }),
+  }))}));
+  const store=useStore.getState();
+  store.set({
+    ...(wasRemoved(store.currentRunId)?{currentRunId:null}:{}),
+    ...(wasRemoved(store.selectedRun)?{selectedRun:null}:{}),
+  });
+}
 
 export async function sendAsk(id:string){
   const session=find(id);

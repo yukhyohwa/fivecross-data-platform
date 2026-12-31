@@ -2,12 +2,13 @@
 
 ## Query execution (primary workflow)
 
-Use `.venv/Scripts/python.exe -B -m harness serve --port 8770`. Additional errors: 429 for two active queries. Query APIs do not accept cloud credentials or arbitrary cloud endpoints. The separate local AI settings API accepts an HTTPS provider/key with the restrictions below.
+Use `py -3.14 -B -m harness serve --port 8770` on Windows. Additional errors: 429 for two active queries. Query APIs do not accept cloud credentials or arbitrary cloud endpoints. The separate local AI settings API accepts an HTTPS provider/key with the restrictions below.
 
 - GET `/api/query-sources` → `{items:[{source,region,project,configured}]}`. Sources: `local`, `thinkingdata`, `odps`, `hologres`. Only configured region/project tuples may execute. `configured` is credential presence, not live health.
 - GET `/api/assets/<id>/worksheets` lists visible Excel worksheets in a registered local backup. A local run against `.xlsx` uses `worksheet` to select the sheet when the workbook contains multiple visible worksheets. The query reads the selected data through `input`.
 - POST `/api/runs` → **202** run. Body `{source,region,project,sql,title?,asset_id?,sqlite_table?}`. Local requires a catalog asset ID from a backup-role root, not a filename; it fixes region/project to `local`/`backup`. Cloud requires an exact discovery tuple. One parsed read-only SELECT; no parameter macros or arbitrary script execution.
 - GET `/api/runs` → `{items:[run]}` newest first. GET `/api/runs/{id}` → run. Fields include `id,path,title,source,region,project,asset_id,sqlite_table,sql,provenance,state,created_at,started_at?,finished_at?,validation,error?,row_count?,columns?,sha256?,bytes?,receipt?`. State: queued/running/completed/failed. Error messages suppress provider payloads. The persisted receipt contains success/failure, timestamps, row count, checksum and nonsecret connector metadata.
+- POST `/api/runs/history/purge` with `{"permanent":true}` keeps only starred, queued and running queries in history. Runs still referenced by retained queries, dashboards or curated knowledge become evidence outside history. Unreferenced runs and evidence are deleted with their local artifacts, including previously hidden records and queries awaiting clarification. Returns `{deleted,deleted_ids,evidence_ids,retained_starred,failed}`.
 - GET `/api/runs/{id}/result` → `{columns,rows,total,preview_limit:100,download}`. `rows` are arrays of CSV strings. Completed and checksum-valid runs only; empty complete results retain headers and total 0.
 - External callers can submit `external_context` with a run. Fields are `task_id`, `question`, optional `scope` and optional `references` (up to 30 entries with `path` and optional `sha256`). These are caller-supplied annotations stored with the run. Read them with `GET /api/runs/{id}?include=external_context`. Existing responses keep their original shape, including the submission response, the history list and the default run detail.
 - GET `/api/runs/{id}/download` → attachment CSV (UTF-8 BOM), only completed/checksum-valid runs. This is raw CSV; import as text to avoid spreadsheet formula evaluation.
@@ -62,9 +63,9 @@ Static frontend `/`, `/app.js`, `/queries.js`, `/style.css` comes only from harn
 ## Dashboard (saved queries / 看板)
 
 - GET `/api/dashboards` → `{items:[widget]}`. Widget: `{id,title,question,sql,route,viz:{type,x,y},refresh:{mode,time,strategy},next_run_at,last_run_id,last_run_at,source_run_id,created_at,updated_at}`.
-- POST `/api/dashboards` `{run_id,title?,viz?,refresh?}` → **201** widget. Only completed runs; NL origin questions are recovered from the parent NL run so relative windows can roll. `viz.type` ∈ line/bar/pie/table (defaults inferred from result columns); `refresh.mode` ∈ manual/daily with `time` HH:MM (local); `refresh.strategy` ∈ `sql` (re-run stored SQL, no AI) / `ai` (re-ask stored question through the NL pipeline).
+- POST `/api/dashboards` `{run_id,title?,viz?,refresh?}` → **201** widget. Only completed runs; NL origin questions are retained for explicit adjustments. `viz.type` ∈ line/bar/pie/table (defaults inferred from result columns); `refresh.mode` ∈ manual/daily with `time` HH:MM (local). Both modes execute the saved SQL. Widgets return `refresh.strategy: "sql"` for compatibility.
 - POST `/api/dashboards/{id}/update` `{title?,viz?,refresh?}` → widget; changing to daily recomputes `next_run_at`.
-- POST `/api/dashboards/{id}/refresh` `{}` → `{run_id,status}`; 409 while a refresh is already running.
+- POST `/api/dashboards/{id}/refresh` `{}` → `{run_id,status}`; returns 409 if a refresh is already running or the report has no single saved SQL to execute.
 - POST `/api/dashboards/{id}/delete` `{}` → `{ok,id}`.
 - GET `/api/dashboards/{id}/result` → preview of the latest completed execution plus `{state,title,viz,finished_at}`; non-completed states return `{state,error,run_id}`.
 - A daemon scheduler tick (20s) fires due daily refreshes once per window and advances `next_run_at` by one day. Refresh never bypasses SQL validation or routing gates.

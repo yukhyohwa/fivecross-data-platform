@@ -219,6 +219,8 @@ def stage(queries, run_id, request):
                    currency=staged['currency'] or '见候选指标口径', exclusions='见候选正文',
                    verification_evidence='来源查询 ' + run_id)
     with store.lock:
+        store.record(run_id, 'run')
+        store.record(staged['executed_run_id'], 'run')
         revision_of = request.get('revision_of')
         previous = None
         if revision_of is not None:

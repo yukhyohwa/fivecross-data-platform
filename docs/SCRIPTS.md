@@ -2,9 +2,9 @@
 
 | Entry | Role | Boundary |
 |---|---|---|
-| `python -m harness scan` | scan configured read-only sources | catalog metadata only; no external writes |
-| `python -m harness knowledge-sync` | build four managed knowledge layers | writes `.harness/knowledge` only |
-| `python -m harness serve` | loopback API/UI | binds loopback; no arbitrary file serving |
+| `py -3.14 -m harness scan` | scan configured read-only sources | catalog metadata only; no external writes |
+| `py -3.14 -m harness knowledge-sync` | build four managed knowledge layers | writes `.harness/knowledge` only |
+| `start.bat` / `py -3.14 -m harness serve` | loopback API/UI | binds loopback; no arbitrary file serving |
 | `harness/worker.py` | isolated query execution | Harness temp/runtime only; bounded and fail-closed |
 | `tests/` | unit tests and UI/API acceptance | live probes are explicit; local fixture checks run without provider credentials |
 

@@ -86,10 +86,10 @@
 
 ## 启动
 
-首次搭建或重建本地环境：
+首次搭建时，使用已安装的 Python 3.14，将后端依赖安装到当前 Windows 用户：
 
 ```powershell
-uv sync --locked
+py -3.14 -m pip install --user -r requirements.txt
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 ```
@@ -99,7 +99,7 @@ npm.cmd --prefix frontend run build
 Windows 双击 `start.bat`，或运行下面的命令。服务启动后访问 [工作台](http://127.0.0.1:8770/)。
 
 ```powershell
-.venv\Scripts\python.exe -B -m harness serve --port 8770
+py -3.14 -B -m harness serve --port 8770
 ```
 
 ## 资料库
@@ -152,7 +152,7 @@ Windows 双击 `start.bat`，或运行下面的命令。服务启动后访问 [�
 同步仅写 Harness 本地索引，不修改外部仓库：
 
 ```powershell
-.venv\Scripts\python.exe -B -m harness knowledge-sync
+py -3.14 -B -m harness knowledge-sync
 ```
 
 ## 执行与证据

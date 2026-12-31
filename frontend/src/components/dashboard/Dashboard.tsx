@@ -9,6 +9,7 @@ import SqlAdjustment from './SqlAdjustment';
 export type Widget = {id: string; title: string; question: string; sql?: string; portfolio?: boolean; comparison?: boolean; size?:'medium'|'large'; pinned?:boolean; viz: BoardViz; refresh: {mode: string; time: string; strategy: string}; next_run_at: string | null; last_run_at?: string; last_run_id?: string};
 type LayoutChange={size?:Widget['size']; pinned?:boolean; move?:'earlier'|'later'};
 const VIZ_LABEL: Record<string, string> = {line: '折线', bar: '柱状', pie: '饼图', table: '表格'};
+const hasSavedSql = (widget: Widget) => !!widget.sql && !widget.comparison && !widget.portfolio;
 
 export default function Dashboard() {
   const [items, setItems] = useState<Widget[]>([]);
@@ -16,7 +17,16 @@ export default function Dashboard() {
   const [layoutBusy,setLayoutBusy]=useState(false);
   const load = useCallback(() => api.get('dashboards').then(d => setItems(d.items || [])).catch(e => setError(e.message)), []);
   useEffect(() => {load()}, [load]);
-  const refreshAll = async () => {for (const w of items) {try {await api.post(`dashboards/${w.id}/refresh`, {})} catch { /* card shows its own error */ }} load();};
+  const refreshAll = async () => {
+    setError('');
+    const failures:string[]=[];
+    for (const w of items.filter(hasSavedSql)) {
+      try {await api.post(`dashboards/${w.id}/refresh`, {})}
+      catch(error){failures.push(`${w.title} · ${error instanceof Error?error.message:'数据刷新失败'}`)}
+    }
+    if(failures.length)setError(failures.join('；'));
+    void load();
+  };
   const updateLayout=async(id:string,change:LayoutChange)=>{
     setLayoutBusy(true);setError('');
     try{const response=await api.post(`dashboards/${id}/layout`,change);setItems(response.items||[])}
@@ -24,7 +34,7 @@ export default function Dashboard() {
     finally{setLayoutBusy(false)}
   };
   return <section className="workspace-page dashboard-page">
-    <div className="section-title"><h1>订阅看板</h1><span>{items.length} 份报表</span><button onClick={refreshAll} disabled={!items.length}><Icon name="sync" size={15}/>全部刷新</button></div>
+    <div className="section-title"><h1>订阅看板</h1><span>{items.length} 份报表</span><button onClick={refreshAll} disabled={!items.some(hasSavedSql)}><Icon name="sync" size={15}/>刷新全部数据</button></div>
     {error && <p role="alert">{error}</p>}
     {!items.length && <p className="empty-state">查询完成后，点击结果中的「保存到订阅看板」。</p>}
     <div className="board-grid">{items.map((w,index) => <WidgetCard key={w.id} w={w} onChanged={load}
@@ -47,7 +57,7 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
   const [analysisRun, setAnalysisRun] = useState<string|null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<{id:string;message:string}|null>(null);
-  const [form, setForm] = useState({title:w.title,viz:w.viz,mode:w.refresh.mode,time:w.refresh.time,strategy:w.refresh.strategy});
+  const [form, setForm] = useState({title:w.title,viz:w.viz,mode:w.refresh.mode,time:w.refresh.time});
   useEffect(() => {
     let active = true; let timer: ReturnType<typeof setTimeout>;
     const loop = async () => {
@@ -63,16 +73,18 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
   }, [w.id, w.last_run_id, tick]);
   const question = result?.question ?? w.question;
   const savedSql = result?.sql ?? w.sql;
+  const sqlBaseRunId = result?.sql_base_run_id ?? w.last_run_id;
+  const canRefreshData = hasSavedSql({...w,sql:savedSql});
+  const canEditSql = !!savedSql && !!sqlBaseRunId && canRefreshData;
   const viz: BoardViz = result?.viz || w.viz;
   const columns: string[] = result?.columns || [];
-  const strategy = result?.refresh_strategy ?? w.refresh.strategy;
   const adjusting = result?.adjustment?.state==='queued';
   const refreshing = ['queued', 'running'].includes(result?.state);
   const analysisVisible = result?.state==='completed' && result.run_id===analysisRun;
-  const analyze = async () => {
+  const analyze = async (regenerate=false) => {
     const id=result?.run_id;
     if(!id||analyzing||result.state!=='completed'||!result.total||result.analysis_pending)return;
-    if(result.analysis){setAnalysisRun(analysisVisible?null:id);return}
+    if(result.analysis&&!regenerate){setAnalysisRun(analysisVisible?null:id);return}
     setAnalyzing(true);setAnalysisError(null);setAnalysisRun(id);
     try{
       const analysis=await api.post(`runs/${id}/analyze`,{question:question||w.title});
@@ -106,13 +118,12 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
   };
   const toggleSql = () => {
     if (sqlEdit) {setSqlEdit(null);return}
-    const baseRunId=result?.sql_base_run_id ?? w.last_run_id;
-    if (!savedSql || !baseRunId) return;
+    if (!canEditSql) return;
     setOpen(false);setDraftQuestion(null);
-    setSqlEdit({saved:savedSql,sql:result.adjustment?.sql||savedSql,baseRunId});
+    setSqlEdit({saved:savedSql,sql:result?.adjustment?.sql||savedSql,baseRunId:sqlBaseRunId});
   };
   const toggleSettings = () => {
-    setForm({title:w.title,viz:{...viz,columns:visibleColumns(viz,columns)},mode:w.refresh.mode,time:w.refresh.time,strategy:question?strategy:'sql'});
+    setForm({title:w.title,viz:{...viz,columns:visibleColumns(viz,columns)},mode:w.refresh.mode,time:w.refresh.time});
     setDraftQuestion(null);
     setSqlEdit(null);
     setOpen(o => !o);
@@ -138,8 +149,8 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
         next.group = draftViz.group;
         next.y_label = draftViz.y_label;
       }
-      const widget = await api.post(`dashboards/${w.id}/update`, {title:form.title,viz:next,refresh:{mode:form.mode,time:form.time,strategy:form.strategy}});
-      setResult((previous:any) => previous ? {...previous,viz:widget.viz,refresh_strategy:widget.refresh.strategy} : previous);
+      const widget = await api.post(`dashboards/${w.id}/update`, {title:form.title,viz:next,refresh:{mode:form.mode,time:form.time}});
+      setResult((previous:any) => previous ? {...previous,viz:widget.viz} : previous);
       setOpen(false); onChanged();
     } catch (e: any) {setError(e.message)} finally {setBusy(false)}
   };
@@ -151,7 +162,7 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
       <span className="badge">{VIZ_LABEL[viz.type] || viz.type}</span>
       {w.pinned&&<span className="badge">已置顶</span>}
       <span className="board-actions">
-        <button onClick={refresh} disabled={busy||adjusting||refreshing} aria-label={`刷新 ${w.title}`}><Icon name="sync" size={14}/>{refreshing ? '刷新中' : '刷新'}</button>
+        {canRefreshData&&<button onClick={refresh} disabled={busy||adjusting||refreshing} aria-label={`刷新数据 ${w.title}`}><Icon name="sync" size={14}/>{refreshing ? '刷新中' : '刷新数据'}</button>}
         <button onClick={toggleSettings} disabled={!result||busy||adjusting||refreshing} aria-label={`设置 ${w.title}`} aria-expanded={open}>设置</button>
         <button onClick={remove} aria-label={`删除 ${w.title}`}>删除</button>
       </span>
@@ -166,8 +177,7 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
       <button className="quiet-button" disabled={layoutBusy} onClick={()=>onLayout({pinned:!w.pinned})}>{w.pinned?'取消置顶':'置顶'}</button>
     </div>
     <p className="board-meta">
-      {w.refresh.mode === 'daily' ? `每天 ${w.refresh.time} 自动刷新` : '手动刷新'}
-      {' · '}{w.portfolio || w.comparison || (strategy === 'ai' && question) ? '按问题重新查询' : '重跑已保存 SQL'}
+      {canRefreshData ? (w.refresh.mode === 'daily' ? `每天 ${w.refresh.time} 执行已保存 SQL` : '手动执行已保存 SQL') : '可通过 AI 调整查询重新取数'}
       {result?.finished_at && <> · 更新于 {String(result.finished_at).slice(0, 16).replace('T', ' ')}</>}
     </p>
     {error && <p role="alert">{error}</p>}
@@ -179,16 +189,17 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
       </>
       : <p className="muted board-state">{result && !refreshing ? result.error || '暂无结果' : result ? '刷新中…' : '加载中…'}</p>}
     <div className="toolbar">
-      {result?.state==='completed'&&<button type="button" onClick={analyze} disabled={analyzing||result.analysis_pending||!result.total} aria-expanded={!!(analysisVisible&&result.analysis)}>
+      {result?.state==='completed'&&<button type="button" onClick={()=>void analyze()} disabled={analyzing||result.analysis_pending||!result.total} aria-expanded={!!(analysisVisible&&result.analysis)}>
         <Icon name="spark" size={15}/>{analyzing||result.analysis_pending?'解读中…':analysisVisible&&result.analysis?'收起分析解读':'分析解读'}
       </button>}
+      {analysisVisible&&result.analysis&&<button type="button" onClick={()=>void analyze(true)} disabled={analyzing}>重新分析</button>}
       {question&&<button type="button" disabled={!result||busy||adjusting||refreshing} aria-expanded={draftQuestion!==null}
         onClick={() => {setOpen(false);setSqlEdit(null);setDraftQuestion(current => current===null ? result?.adjustment?.question || question : null)}}>AI 调整查询</button>}
-      {savedSql&&!w.comparison&&!w.portfolio&&<button type="button" disabled={!result||busy||adjusting||refreshing}
-        aria-expanded={sqlEdit!==null} onClick={toggleSql}>调整 SQL</button>}
+      {canEditSql&&<button type="button" disabled={busy||adjusting||refreshing}
+        aria-expanded={sqlEdit!==null} onClick={toggleSql}><Icon name="spark" size={15}/>AI 调整 SQL</button>}
     </div>
     {analysisVisible&&result.analysis&&<ResultAnalysis analysis={result.analysis}/>}
-    {analysisVisible&&analysisError?.id===result.run_id&&!result.analysis&&<p role="alert">{analysisError?.message}</p>}
+    {analysisVisible&&analysisError?.id===result.run_id&&<p role="alert">{analysisError?.message}</p>}
     {w.comparison&&result?.state==='completed'&&<ComparisonReview key={result.run_id} id={result.run_id}/>}
     {sqlEdit&&<SqlAdjustment saved={sqlEdit.saved} initial={sqlEdit.sql} busy={busy||adjusting||refreshing}
       onSuggest={(sql,instruction)=>api.post(`dashboards/${w.id}/suggest-sql`,{sql,instruction,base_run_id:sqlEdit.baseRunId})}
@@ -223,9 +234,8 @@ function WidgetCard({w,onChanged,onLayout,layoutBusy,canMoveEarlier,canMoveLater
           </select></label>
         </>}
       </>}
-      <label>刷新方式<select value={form.mode} onChange={e => setForm(f => ({...f, mode: e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>
-      {form.mode === 'daily' && <label>每天几点<input type="time" value={form.time} onChange={e => setForm(f => ({...f, time: e.target.value}))}/></label>}
-      {!w.portfolio && !w.comparison && <label>刷新逻辑<select value={form.strategy} onChange={e => setForm(f => ({...f, strategy: e.target.value}))}><option value="sql">重跑已保存 SQL（不耗模型）</option>{question&&<option value="ai">重问模型（日期窗口滚动）</option>}</select></label>}
+      {canRefreshData&&<label>数据刷新方式<select value={form.mode} onChange={e => setForm(f => ({...f, mode: e.target.value}))}><option value="manual">手动刷新</option><option value="daily">每天定时自动刷新</option></select></label>}
+      {canRefreshData&&form.mode === 'daily' && <label>每天几点<input type="time" value={form.time} onChange={e => setForm(f => ({...f, time: e.target.value}))}/></label>}
       <div className="toolbar"><button className="primary" onClick={save} disabled={busy||adjusting||refreshing||!canSave}>保存设置</button><button onClick={() => setOpen(false)}>取消</button></div>
     </div>}
   </article>;

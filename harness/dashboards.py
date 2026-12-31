@@ -1,10 +1,7 @@
 """Saved queries pinned to the dashboard board, with viz + refresh policy.
 
-Refresh strategies:
-- 'sql': re-execute the stored, already-validated SQL verbatim (deterministic, no AI).
-- 'ai': re-ask the stored natural-language question through the NL pipeline so
-  relative windows ("past 7 days") roll forward with the current calendar.
-Daily auto-refresh is a daemon scheduler tick; manual refresh uses the same path.
+Manual and scheduled data refreshes re-execute the saved SQL. Model calls are
+reserved for explicit adjustments and result interpretation.
 """
 import re
 import threading
@@ -47,6 +44,8 @@ class Dashboards:
 
     def list(self):
         items=sorted(self.store.records('dashboard'),key=lambda w:(w.get('created_at',''),w['id']),reverse=True)
+        for widget in items:
+            widget['refresh']['strategy']='sql'
         items.sort(key=lambda w:(not w.get('pinned',False),w.get('layout_order',0)))
         return dict(items=items)
 
@@ -95,12 +94,11 @@ class Dashboards:
         question = run.get('question', '')
         if not question:
             # Saving from the result panel passes the execution run; recover the
-            # originating NL question so daily refresh can roll relative windows.
+            # originating NL question for explicit adjustments and interpretation.
             for r in self.store.records('run'):
                 if r.get('query_run_id') == exec_run['id'] and r.get('question'):
                     question = r['question']
                     break
-        is_nl = bool(question)
         obj = dict(
             id=uuid.uuid4().hex,
             title=self.store.text_field(d, 'title', False) or run.get('title') or 'Saved query',
@@ -108,7 +106,7 @@ class Dashboards:
             sql=exec_run.get('sql',''),
             route=route,
             viz=self._viz(viz, preview['columns']),
-            refresh=self._refresh(refresh, 'ai' if is_nl else 'sql'),
+            refresh=self._refresh(refresh),
             source_run_id=run['id'],
             last_run_id=exec_run['id'],
             last_status='completed',
@@ -155,7 +153,7 @@ class Dashboards:
             out['columns'] = [c for c in columns if c in selected]
         return out
 
-    def _refresh(self, refresh, default_strategy):
+    def _refresh(self, refresh):
         if not isinstance(refresh, dict):
             raise Error('refresh must be an object')
         mode = refresh.get('mode', 'manual')
@@ -164,14 +162,12 @@ class Dashboards:
         tm = refresh.get('time', '09:00')
         if not isinstance(tm, str) or not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', tm):
             raise Error('refresh.time must be HH:MM')
-        strategy = refresh.get('strategy', default_strategy)
-        if strategy not in ('ai', 'sql'):
-            raise Error('refresh.strategy must be ai or sql')
-        return dict(mode=mode, time=tm, strategy=strategy)
+        return dict(mode=mode, time=tm, strategy='sql')
 
     def get(self, wid):
         with self.lock:
             w = self.store.record(wid, 'dashboard')
+            w['refresh']['strategy']='sql'
             if w.get('adjustment'):
                 self._finish_adjustment(w)
             return w
@@ -198,7 +194,6 @@ class Dashboards:
                 sql_adjustment=adjustment.get('kind')=='sql'
                 w.update(question=w['question'] if sql_adjustment else adjustment['question'], sql=exec_run.get('sql', ''),
                          last_run_id=run['id'], last_status='completed', last_run_at=now())
-                w['refresh']['strategy'] = 'sql' if sql_adjustment else 'ai'
                 del w['adjustment']
                 w['updated_at'] = now()
                 self.store.save('dashboard', w)
@@ -221,7 +216,7 @@ class Dashboards:
                         columns = []
                 w['viz'] = self._viz(d['viz'], columns or [w['viz'].get('x', '')] + w['viz'].get('y', []))
             if 'refresh' in d:
-                w['refresh'] = self._refresh(d['refresh'], w['refresh']['strategy'])
+                w['refresh'] = self._refresh(d['refresh'])
                 w['next_run_at'] = _next_daily(w['refresh']['time']) if w['refresh']['mode'] == 'daily' else None
             w['updated_at'] = now()
             return self.store.save('dashboard', w)
@@ -250,7 +245,19 @@ class Dashboards:
             if w.get('targets'):
                 request['targets'] = w['targets']
         else:
-            request.update({k: v for k, v in w['route'].items() if v})
+            request.update({k: v for k, v in w['route'].items() if v and (k,v)!=('category','other')})
+            sql = w.get('sql')
+            if w.get('last_run_id'):
+                try:
+                    last = self.store.record(w['last_run_id'], 'run')
+                    executed = self._exec_run(last)
+                    if executed['state'] == 'completed':
+                        sql = executed.get('sql') or sql
+                except Error as exc:
+                    if exc.status != 404:
+                        raise
+            if sql:
+                request['_validated_report_sql'] = sql
         return self.ai.auto_query(request)['run_id']
 
     def adjust(self, wid, d):
@@ -301,11 +308,10 @@ class Dashboards:
             w = self.get(wid)
             if self._busy(w):
                 raise Error('A refresh is already running for this board card', 409)
-            if w.get('comparison') or w.get('portfolio') or (w['refresh']['strategy'] == 'ai' and w.get('question')):
-                rid = self._ask(w, w['question'])
-            else:
-                run = self.queries.submit(dict(w['route'], sql=w['sql'], title=w['title'], execution_confirmed=True))
-                rid = run['id']
+            if not w.get('sql') or w.get('comparison') or w.get('portfolio'):
+                raise Error('这份报表没有可直接重跑的单条 SQL。请使用 AI 调整查询重新取数。',409)
+            run = self.queries.submit(dict(w['route'], sql=w['sql'], title=w['title'], execution_confirmed=True))
+            rid = run['id']
             w.update(last_run_id=rid, last_status='queued', last_run_at=now(), updated_at=now())
             self.store.save('dashboard', w)
             return dict(run_id=rid, status='queued')
